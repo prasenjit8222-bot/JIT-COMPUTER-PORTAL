@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { INSTITUTE_LOGO_IMAGE } from '../data/seedData';
 import { AppData, CertificateConfig, Course, CourseStatus, ExamQuestion } from '../types';
+import { BackupStats } from '../utils/helpers';
 import { AdminStudentsSection, StudentFormPayload } from './admin/AdminStudentsSection';
 import { AdminApprovalsSection } from './admin/AdminApprovalsSection';
 import { AdminCoursesExamsSection } from './admin/AdminCoursesExamsSection';
@@ -24,6 +25,7 @@ interface AdminPortalProps {
   onSaveStudent: (payload: StudentFormPayload) => void;
   onSetStudentStatus: (studentId: string, status: CourseStatus) => void;
   onDeleteStudent: (studentId: string) => void;
+  onRestoreBackup: (restoredData: AppData, stats: BackupStats) => void;
   onApproveStudent: (studentId: string) => void;
   onRejectStudent: (studentId: string) => void;
   onSaveCourse: (course: Course, isEdit: boolean) => void;
@@ -272,6 +274,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = (props) => {
               onSaveStudent={props.onSaveStudent}
               onSetStudentStatus={props.onSetStudentStatus}
               onDeleteStudent={props.onDeleteStudent}
+              onRestoreBackup={props.onRestoreBackup}
               onNotify={props.onNotify}
             />
           )}

@@ -240,54 +240,150 @@ export async function saveMultipleStudentsToCloud(students: Student[]): Promise<
   }
 }
 
+export async function saveMultipleIncomeToCloud(
+  entries: ProfitLossIncomeEntry[]
+): Promise<void> {
+  if (entries.length === 0) return;
+  const path = COLLECTIONS.incomeEntries;
+  try {
+    for (let i = 0; i < entries.length; i += 400) {
+      const batch = writeBatch(db);
+      entries.slice(i, i + 400).forEach((entry) => {
+        batch.set(doc(db, COLLECTIONS.incomeEntries, entry.id), stripUndefined(entry));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveMultipleSpendToCloud(entries: SpendEntry[]): Promise<void> {
+  if (entries.length === 0) return;
+  const path = COLLECTIONS.spendEntries;
+  try {
+    for (let i = 0; i < entries.length; i += 400) {
+      const batch = writeBatch(db);
+      entries.slice(i, i + 400).forEach((entry) => {
+        batch.set(doc(db, COLLECTIONS.spendEntries, entry.id), stripUndefined(entry));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 /**
- * Checks whether the cloud database is completely empty (first launch after provisioning).
- * If empty, migrates the current local AppData snapshot once so existing PC records immediately
- * appear on mobile devices. Never overwrites existing cloud records!
+ * Pushes a full AppData snapshot (e.g., from JSON backup restore) cleanly to Firestore in chunks.
+ */
+export async function pushFullDataToCloud(fullData: AppData): Promise<void> {
+  const ops: Array<{ col: string; id: string; data: unknown }> = [];
+  fullData.courses.forEach((c) => ops.push({ col: COLLECTIONS.courses, id: c.id, data: c }));
+  fullData.questions.forEach((q) => ops.push({ col: COLLECTIONS.questions, id: q.id, data: q }));
+  fullData.students.forEach((s) => ops.push({ col: COLLECTIONS.students, id: s.id, data: s }));
+  fullData.incomeEntries.forEach((e) =>
+    ops.push({ col: COLLECTIONS.incomeEntries, id: e.id, data: e })
+  );
+  fullData.spendEntries.forEach((s) =>
+    ops.push({ col: COLLECTIONS.spendEntries, id: s.id, data: s })
+  );
+  const settingsPayload: InstituteSettingsDoc = {
+    certificateConfig: {
+      ...fullData.certificateConfig,
+      customBackgroundDataUrl: undefined,
+    },
+    globalMandatoryExamLock: Boolean(fullData.globalMandatoryExamLock),
+    globalMandatoryExamLabel: fullData.globalMandatoryExamLabel,
+    globalMandatoryExamTriggeredAt: fullData.globalMandatoryExamTriggeredAt,
+  };
+  ops.push({
+    col: COLLECTIONS.settings,
+    id: INSTITUTE_SETTINGS_DOC_ID,
+    data: settingsPayload,
+  });
+
+  try {
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 400).forEach((op) => {
+        batch.set(doc(db, op.col, op.id), stripUndefined(op.data));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'batch_restore');
+  }
+}
+
+/**
+ * Checks each Firestore collection independently so local students or P&L entries
+ * are never stranded even if courses/questions were already seeded from another device.
  */
 export async function seedCloudIfEmpty(localData: AppData): Promise<boolean> {
   try {
-    const [studentsSnap, coursesSnap, questionsSnap] = await Promise.all([
-      getDocs(query(collection(db, COLLECTIONS.students), limit(1))),
-      getDocs(query(collection(db, COLLECTIONS.courses), limit(1))),
-      getDocs(query(collection(db, COLLECTIONS.questions), limit(1))),
-    ]);
+    const [studentsSnap, coursesSnap, questionsSnap, incomeSnap, spendSnap] =
+      await Promise.all([
+        getDocs(query(collection(db, COLLECTIONS.students), limit(1))),
+        getDocs(query(collection(db, COLLECTIONS.courses), limit(1))),
+        getDocs(query(collection(db, COLLECTIONS.questions), limit(1))),
+        getDocs(query(collection(db, COLLECTIONS.incomeEntries), limit(1))),
+        getDocs(query(collection(db, COLLECTIONS.spendEntries), limit(1))),
+      ]);
 
-    if (!studentsSnap.empty || !coursesSnap.empty || !questionsSnap.empty) {
-      return false;
+    const ops: Array<{ col: string; id: string; data: unknown }> = [];
+    if (coursesSnap.empty && localData.courses.length > 0) {
+      localData.courses.forEach((course) =>
+        ops.push({ col: COLLECTIONS.courses, id: course.id, data: course })
+      );
+    }
+    if (questionsSnap.empty && localData.questions.length > 0) {
+      localData.questions.forEach((q) =>
+        ops.push({ col: COLLECTIONS.questions, id: q.id, data: q })
+      );
+    }
+    if (studentsSnap.empty && localData.students.length > 0) {
+      localData.students.forEach((s) =>
+        ops.push({ col: COLLECTIONS.students, id: s.id, data: s })
+      );
+    }
+    if (incomeSnap.empty && localData.incomeEntries.length > 0) {
+      localData.incomeEntries.forEach((entry) =>
+        ops.push({ col: COLLECTIONS.incomeEntries, id: entry.id, data: entry })
+      );
+    }
+    if (spendSnap.empty && localData.spendEntries.length > 0) {
+      localData.spendEntries.forEach((entry) =>
+        ops.push({ col: COLLECTIONS.spendEntries, id: entry.id, data: entry })
+      );
     }
 
-    const batch = writeBatch(db);
-    localData.courses.forEach((course) => {
-      batch.set(doc(db, COLLECTIONS.courses, course.id), stripUndefined(course));
-    });
-    localData.questions.forEach((q) => {
-      batch.set(doc(db, COLLECTIONS.questions, q.id), stripUndefined(q));
-    });
-    localData.students.forEach((s) => {
-      batch.set(doc(db, COLLECTIONS.students, s.id), stripUndefined(s));
-    });
-    localData.incomeEntries.forEach((entry) => {
-      batch.set(doc(db, COLLECTIONS.incomeEntries, entry.id), stripUndefined(entry));
-    });
-    localData.spendEntries.forEach((entry) => {
-      batch.set(doc(db, COLLECTIONS.spendEntries, entry.id), stripUndefined(entry));
-    });
-    const settingsPayload: InstituteSettingsDoc = {
-      certificateConfig: {
-        ...localData.certificateConfig,
-        customBackgroundDataUrl: undefined,
-      },
-      globalMandatoryExamLock: Boolean(localData.globalMandatoryExamLock),
-      globalMandatoryExamLabel: localData.globalMandatoryExamLabel,
-      globalMandatoryExamTriggeredAt: localData.globalMandatoryExamTriggeredAt,
-    };
-    batch.set(
-      doc(db, COLLECTIONS.settings, INSTITUTE_SETTINGS_DOC_ID),
-      stripUndefined(settingsPayload)
-    );
+    if (coursesSnap.empty && studentsSnap.empty && questionsSnap.empty) {
+      const settingsPayload: InstituteSettingsDoc = {
+        certificateConfig: {
+          ...localData.certificateConfig,
+          customBackgroundDataUrl: undefined,
+        },
+        globalMandatoryExamLock: Boolean(localData.globalMandatoryExamLock),
+        globalMandatoryExamLabel: localData.globalMandatoryExamLabel,
+        globalMandatoryExamTriggeredAt: localData.globalMandatoryExamTriggeredAt,
+      };
+      ops.push({
+        col: COLLECTIONS.settings,
+        id: INSTITUTE_SETTINGS_DOC_ID,
+        data: settingsPayload,
+      });
+    }
 
-    await batch.commit();
+    if (ops.length === 0) return false;
+
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 400).forEach((op) => {
+        batch.set(doc(db, op.col, op.id), stripUndefined(op.data));
+      });
+      await batch.commit();
+    }
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.students);

@@ -18,9 +18,11 @@ import {
 } from 'lucide-react';
 import { AppData, CourseStatus, FeePayment, Student, StudentType } from '../../types';
 import {
+  BackupStats,
   calculateCourseFeeSummary,
   calculateStudentPaymentSummary,
   canonicalPhone,
+  downloadJsonBackup,
   formatINR,
   formatMonthKey,
   formatReadableDate,
@@ -30,6 +32,7 @@ import {
   getMonthSequence,
   getShortGradeFromPoints,
   getTodayISO,
+  parseJsonBackup,
 } from '../../utils/helpers';
 import { CertificateRenderer, exportOfficialCertificate } from '../CertificateRenderer';
 
@@ -72,6 +75,7 @@ interface AdminStudentsSectionProps {
   onSaveStudent: (payload: StudentFormPayload) => void;
   onSetStudentStatus: (studentId: string, status: CourseStatus) => void;
   onDeleteStudent: (studentId: string) => void;
+  onRestoreBackup: (restoredData: AppData, stats: BackupStats) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', title: string, description?: string) => void;
 }
 
@@ -86,6 +90,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   onSaveStudent,
   onSetStudentStatus,
   onDeleteStudent,
+  onRestoreBackup,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
@@ -606,14 +611,64 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                 Add, edit, mark monthly paid fees, and control Active / Inactive / Completed access.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={openAddModal}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <UserPlus className="w-4 h-4" />
-              Add Student
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const filename = downloadJsonBackup(data);
+                  onNotify(
+                    'success',
+                    'Safety Backup Downloaded',
+                    `Saved ${data.students.length} students & P&L records to ${filename}.`
+                  );
+                }}
+                title="Download full JSON backup of all students and Profit & Loss records"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 border border-slate-300 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                Backup JSON
+              </button>
+              <label
+                title="Restore students and Profit & Loss records from a JSON backup file"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs sm:text-sm font-semibold text-[#1E3A8A] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                Restore JSON
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      try {
+                        const text = typeof reader.result === 'string' ? reader.result : '';
+                        const { data: restored, stats } = parseJsonBackup(text, data);
+                        onRestoreBackup(restored, stats);
+                      } catch (err) {
+                        onNotify(
+                          'error',
+                          'Restore Failed',
+                          err instanceof Error ? err.message : 'Please select a valid JIT JSON backup file.'
+                        );
+                      }
+                    };
+                    reader.readAsText(file);
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                onClick={openAddModal}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <UserPlus className="w-4 h-4" />
+                Add Student
+              </button>
+            </div>
           </div>
 
           {approvedStudents.length > 0 && (

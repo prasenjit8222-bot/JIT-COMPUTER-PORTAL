@@ -10,6 +10,7 @@ import { INITIAL_APP_DATA } from '../data/seedData';
 
 const STORAGE_KEY = 'jit_institute_portal_prod_v2';
 const LEGACY_STORAGE_KEY = 'jit_computer_institute_portal_v1';
+const BACKUP_STORAGE_KEY = 'jit_institute_portal_backup_v1';
 const LEGACY_DEMO_STUDENT_IDS = new Set([
   'stu-1',
   'stu-2',
@@ -88,105 +89,231 @@ export function normalizeStudent(raw: Student): Student {
   };
 }
 
+function readStoredSnapshot(key: string): Partial<AppData> | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AppData>;
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.students)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeAppDataRecords(primary: Partial<AppData> | null, extras: Array<Partial<AppData> | null>): AppData {
+  const sources = [primary, ...extras].filter((s): s is Partial<AppData> => Boolean(s));
+
+  // Merge students cleanly (preserve primary record on ID collision, recover any missing student from legacy/backup keys)
+  const studentById = new Map<string, Student>();
+  sources.forEach((src) => {
+    if (!Array.isArray(src.students)) return;
+    src.students.forEach((raw) => {
+      if (!raw || typeof raw !== 'object' || !raw.id || !raw.name) return;
+      if (LEGACY_DEMO_STUDENT_IDS.has(raw.id) && src !== primary) return;
+      if (!studentById.has(raw.id)) {
+        studentById.set(raw.id, normalizeStudent(raw as Student));
+      }
+    });
+  });
+
+  // Merge courses cleanly
+  const courseById = new Map(INITIAL_APP_DATA.courses.map((c) => [c.id, c]));
+  sources.forEach((src) => {
+    if (!Array.isArray(src.courses) || src.courses.length === 0) return;
+    src.courses.forEach((c) => {
+      if (c && c.id && c.name) courseById.set(c.id, c);
+    });
+  });
+
+  // Merge questions cleanly
+  const questionById = new Map(INITIAL_APP_DATA.questions.map((q) => [q.id, q]));
+  sources.forEach((src) => {
+    if (!Array.isArray(src.questions)) return;
+    src.questions.forEach((q) => {
+      if (q && q.id && q.question) questionById.set(q.id, q);
+    });
+  });
+
+  // Merge income entries cleanly by sourceKey/id
+  const incomeByKey = new Map<string, ProfitLossIncomeEntry>();
+  sources.forEach((src) => {
+    if (!Array.isArray(src.incomeEntries)) return;
+    src.incomeEntries.forEach((e) => {
+      if (!e || !e.id) return;
+      const key = e.sourceKey || e.id;
+      if (!incomeByKey.has(key)) incomeByKey.set(key, e);
+    });
+  });
+
+  // Merge spend entries cleanly by id
+  const spendById = new Map<string, SpendEntry>();
+  sources.forEach((src) => {
+    if (!Array.isArray(src.spendEntries)) return;
+    src.spendEntries.forEach((s) => {
+      if (!s || !s.id) return;
+      if (!spendById.has(s.id)) spendById.set(s.id, s);
+    });
+  });
+
+  const base = primary || sources[0] || INITIAL_APP_DATA;
+  const mergedCertConfig = {
+    ...INITIAL_APP_DATA.certificateConfig,
+    ...(base.certificateConfig || {}),
+    instituteName:
+      base.certificateConfig?.instituteName === 'JHARNA INSTITUTE OF TECHNOLOGY (JIT)'
+        ? INITIAL_APP_DATA.certificateConfig.instituteName
+        : base.certificateConfig?.instituteName ||
+          INITIAL_APP_DATA.certificateConfig.instituteName,
+    isoLine:
+      base.certificateConfig?.isoLine || INITIAL_APP_DATA.certificateConfig.isoLine,
+    registerOffice:
+      base.certificateConfig?.registerOffice ||
+      INITIAL_APP_DATA.certificateConfig.registerOffice,
+    qrTargetUrl:
+      base.certificateConfig?.qrTargetUrl || INITIAL_APP_DATA.certificateConfig.qrTargetUrl,
+    closingLine1:
+      base.certificateConfig?.closingLine1 || INITIAL_APP_DATA.certificateConfig.closingLine1,
+    closingLine2:
+      base.certificateConfig?.closingLine2 || INITIAL_APP_DATA.certificateConfig.closingLine2,
+    templateMode: 'official_jit' as const,
+    customBackgroundDataUrl: undefined,
+  };
+
+  const mergedStudents = Array.from(studentById.values());
+  let reconciledIncome = Array.from(incomeByKey.values());
+  if (reconciledIncome.length === 0) {
+    mergedStudents.forEach((st) => {
+      if (st.approvalStatus === 'Approved') {
+        reconciledIncome = syncStudentIncomeEntries(reconciledIncome, st);
+      }
+    });
+  }
+
+  return {
+    courses: Array.from(courseById.values()),
+    students: mergedStudents,
+    questions: Array.from(questionById.values()),
+    incomeEntries: reconciledIncome.sort((a, b) => b.date.localeCompare(a.date)),
+    spendEntries: Array.from(spendById.values()).sort((a, b) => b.date.localeCompare(a.date)),
+    instituteContact: INITIAL_APP_DATA.instituteContact,
+    certificateConfig: mergedCertConfig,
+    globalMandatoryExamLock: Boolean(base.globalMandatoryExamLock),
+    globalMandatoryExamLabel:
+      base.globalMandatoryExamLabel || INITIAL_APP_DATA.globalMandatoryExamLabel,
+    globalMandatoryExamTriggeredAt: base.globalMandatoryExamTriggeredAt,
+  };
+}
+
 export function loadAppData(): AppData {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      // One-time clean migration from legacy v1 storage: preserve any real user-created students/courses, drop all demo records
-      const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
-      if (legacyRaw) {
-        try {
-          const legacyParsed = JSON.parse(legacyRaw) as AppData;
-          if (legacyParsed && Array.isArray(legacyParsed.students) && Array.isArray(legacyParsed.courses)) {
-            const realStudents = legacyParsed.students
-              .filter((s) => !LEGACY_DEMO_STUDENT_IDS.has(s.id))
-              .map(normalizeStudent);
-            const migrated: AppData = {
-              ...INITIAL_APP_DATA,
-              courses: legacyParsed.courses.length > 0 ? legacyParsed.courses : INITIAL_APP_DATA.courses,
-              questions: Array.isArray(legacyParsed.questions)
-                ? legacyParsed.questions
-                : INITIAL_APP_DATA.questions,
-              students: realStudents,
-            };
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
-            localStorage.removeItem(LEGACY_STORAGE_KEY);
-            return migrated;
-          }
-        } catch {
-          // fall through to clean initial data
-        }
+    const primary = readStoredSnapshot(STORAGE_KEY);
+    const legacy = readStoredSnapshot(LEGACY_STORAGE_KEY);
+    const backup = readStoredSnapshot(BACKUP_STORAGE_KEY);
+
+    // Also scan any other legacy JIT keys without ever deleting them
+    const otherJitSnapshots: Array<Partial<AppData> | null> = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (
+        k &&
+        k !== STORAGE_KEY &&
+        k !== LEGACY_STORAGE_KEY &&
+        k !== BACKUP_STORAGE_KEY &&
+        /jit/i.test(k)
+      ) {
+        otherJitSnapshots.push(readStoredSnapshot(k));
       }
+    }
+
+    if (!primary && !legacy && !backup && otherJitSnapshots.every((x) => !x)) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(INITIAL_APP_DATA));
       return INITIAL_APP_DATA;
     }
-    const parsed = JSON.parse(raw) as AppData;
-    if (!parsed || !Array.isArray(parsed.students) || !Array.isArray(parsed.courses)) {
-      return INITIAL_APP_DATA;
-    }
-    const mergedCertConfig = {
-      ...INITIAL_APP_DATA.certificateConfig,
-      ...(parsed.certificateConfig || {}),
-      instituteName:
-        parsed.certificateConfig?.instituteName === 'JHARNA INSTITUTE OF TECHNOLOGY (JIT)'
-          ? INITIAL_APP_DATA.certificateConfig.instituteName
-          : parsed.certificateConfig?.instituteName ||
-            INITIAL_APP_DATA.certificateConfig.instituteName,
-      isoLine:
-        parsed.certificateConfig?.isoLine || INITIAL_APP_DATA.certificateConfig.isoLine,
-      registerOffice:
-        parsed.certificateConfig?.registerOffice ||
-        INITIAL_APP_DATA.certificateConfig.registerOffice,
-      qrTargetUrl:
-        parsed.certificateConfig?.qrTargetUrl || INITIAL_APP_DATA.certificateConfig.qrTargetUrl,
-      closingLine1:
-        parsed.certificateConfig?.closingLine1 || INITIAL_APP_DATA.certificateConfig.closingLine1,
-      closingLine2:
-        parsed.certificateConfig?.closingLine2 || INITIAL_APP_DATA.certificateConfig.closingLine2,
-      // Always use the clean layered official vector frame so no scanned ghost text appears behind dynamic fields
-      templateMode: 'official_jit' as const,
-      customBackgroundDataUrl: undefined,
-    };
-    const normalizedStudents = parsed.students.map(normalizeStudent);
-    const loadedIncome: ProfitLossIncomeEntry[] = Array.isArray(parsed.incomeEntries)
-      ? parsed.incomeEntries
-      : [];
-    const loadedSpend: SpendEntry[] = Array.isArray(parsed.spendEntries)
-      ? parsed.spendEntries
-      : [];
 
-    // Ensure auto-synced entries exist cleanly for any previously paid students (strictly deduplicated by sourceKey)
-    let reconciledIncome = loadedIncome;
-    if (loadedIncome.length === 0) {
-      normalizedStudents.forEach((st) => {
-        if (st.approvalStatus === 'Approved') {
-          reconciledIncome = syncStudentIncomeEntries(reconciledIncome, st);
-        }
-      });
+    const merged = mergeAppDataRecords(primary, [backup, legacy, ...otherJitSnapshots]);
+    // Keep primary key saved cleanly without ever deleting legacy/backup keys
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    if (merged.students.length > 0) {
+      localStorage.setItem(BACKUP_STORAGE_KEY, JSON.stringify(merged));
     }
-
-    return {
-      ...parsed,
-      students: normalizedStudents,
-      incomeEntries: reconciledIncome,
-      spendEntries: loadedSpend,
-      instituteContact: INITIAL_APP_DATA.instituteContact,
-      certificateConfig: mergedCertConfig,
-      globalMandatoryExamLock: Boolean(parsed.globalMandatoryExamLock),
-      globalMandatoryExamLabel:
-        parsed.globalMandatoryExamLabel || INITIAL_APP_DATA.globalMandatoryExamLabel,
-    };
+    return merged;
   } catch {
     return INITIAL_APP_DATA;
   }
 }
 
-export function saveAppData(data: AppData): void {
+export function saveAppData(data: AppData, allowEmptyStudents = false): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    // Protect against accidental empty overwrite if local storage already holds student records
+    if (data.students.length === 0 && !allowEmptyStudents) {
+      const existing = readStoredSnapshot(STORAGE_KEY);
+      if (existing && Array.isArray(existing.students) && existing.students.length > 0) {
+        return;
+      }
+    }
+    const serialized = JSON.stringify(data);
+    localStorage.setItem(STORAGE_KEY, serialized);
+    if (data.students.length > 0) {
+      localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
+    }
   } catch {
     // Handle storage quota gracefully without crashing
   }
+}
+
+export interface BackupStats {
+  students: number;
+  courses: number;
+  questions: number;
+  incomeEntries: number;
+  spendEntries: number;
+}
+
+export function downloadJsonBackup(data: AppData): string {
+  const today = getTodayISO();
+  const filename = `JIT_Portal_Backup_${today}.json`;
+  const payload = {
+    app: 'JIT STUDENTS PORTAL',
+    exportedAt: new Date().toISOString(),
+    version: 2,
+    data,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
+export function parseJsonBackup(
+  rawText: string,
+  currentData: AppData
+): { data: AppData; stats: BackupStats } {
+  const parsed = JSON.parse(rawText) as { data?: Partial<AppData> } & Partial<AppData>;
+  const candidate: Partial<AppData> =
+    parsed && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+
+  if (!candidate || !Array.isArray(candidate.students)) {
+    throw new Error('Invalid backup file: missing student records array.');
+  }
+
+  const merged = mergeAppDataRecords(candidate, [currentData]);
+  const stats: BackupStats = {
+    students: merged.students.length,
+    courses: merged.courses.length,
+    questions: merged.questions.length,
+    incomeEntries: merged.incomeEntries.length,
+    spendEntries: merged.spendEntries.length,
+  };
+  return { data: merged, stats };
 }
 
 export function getTodayISO(): string {

@@ -13,6 +13,7 @@ import {
   ToastMessage,
 } from './types';
 import {
+  BackupStats,
   calculateStudentPaymentSummary,
   generateNextCertificateNo,
   generateRollId,
@@ -30,8 +31,11 @@ import {
   deleteQuestionFromCloud,
   deleteSpendFromCloud,
   deleteStudentFromCloud,
+  pushFullDataToCloud,
   saveCourseToCloud,
   saveIncomeToCloud,
+  saveMultipleIncomeToCloud,
+  saveMultipleSpendToCloud,
   saveMultipleStudentsToCloud,
   saveQuestionToCloud,
   saveSettingsToCloud,
@@ -57,18 +61,25 @@ function fireCloud(promise: Promise<unknown>): void {
 export default function App() {
   const [data, setData] = useState<AppData>(() => loadAppData());
   const dataRef = useRef<AppData>(data);
+  const allowEmptySaveRef = useRef(false);
   const [session, setSession] = useState<AuthSession>({ role: 'guest' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   useEffect(() => {
     dataRef.current = data;
-    saveAppData(data);
+    saveAppData(data, allowEmptySaveRef.current);
+    if (allowEmptySaveRef.current) {
+      allowEmptySaveRef.current = false;
+    }
   }, [data]);
 
-  // Cross-device Firebase Firestore sync with automatic localStorage cache fallback
+  // Cross-device Firebase Firestore sync with strict anti-data-loss local fallback
   useEffect(() => {
     let cancelled = false;
     let unsubscribe: (() => void) | null = null;
+    let studentsHydrated = false;
+    let incomeHydrated = false;
+    let spendHydrated = false;
 
     const initCloudSync = async () => {
       try {
@@ -80,23 +91,85 @@ export default function App() {
 
       unsubscribe = subscribeToInstituteData({
         onStudents: (cloudStudents) => {
-          const normalized = cloudStudents
-            .map(normalizeStudent)
-            .sort((a, b) => b.id.localeCompare(a.id));
-          setData((prev) => ({ ...prev, students: normalized }));
+          const normalizedCloud = cloudStudents.map(normalizeStudent);
+          const localStudents = dataRef.current.students;
+
+          if (!studentsHydrated) {
+            studentsHydrated = true;
+            // NEVER let an empty cloud snapshot wipe existing local students!
+            if (normalizedCloud.length === 0 && localStudents.length > 0) {
+              fireCloud(saveMultipleStudentsToCloud(localStudents));
+              return;
+            }
+            // Merge any local-only students missing from cloud and upload them safely once
+            const cloudIds = new Set(normalizedCloud.map((s) => s.id));
+            const localOnly = localStudents.filter((s) => !cloudIds.has(s.id));
+            if (localOnly.length > 0) {
+              fireCloud(saveMultipleStudentsToCloud(localOnly));
+            }
+            const merged = [...localOnly, ...normalizedCloud].sort((a, b) =>
+              b.id.localeCompare(a.id)
+            );
+            setData((prev) => ({ ...prev, students: merged }));
+            return;
+          }
+
+          // After initial hydration, ignore unexpected empty snapshot when local holds records
+          if (normalizedCloud.length === 0 && localStudents.length > 0 && !allowEmptySaveRef.current) {
+            return;
+          }
+          const sorted = normalizedCloud.sort((a, b) => b.id.localeCompare(a.id));
+          setData((prev) => ({ ...prev, students: sorted }));
         },
         onCourses: (cloudCourses) => {
           if (cloudCourses.length === 0) return;
           setData((prev) => ({ ...prev, courses: cloudCourses }));
         },
         onQuestions: (cloudQuestions) => {
+          if (cloudQuestions.length === 0 && dataRef.current.questions.length > 0) return;
           setData((prev) => ({ ...prev, questions: cloudQuestions }));
         },
         onIncomeEntries: (cloudIncome) => {
+          const localIncome = dataRef.current.incomeEntries;
+          if (!incomeHydrated) {
+            incomeHydrated = true;
+            if (cloudIncome.length === 0 && localIncome.length > 0) {
+              fireCloud(saveMultipleIncomeToCloud(localIncome));
+              return;
+            }
+            const cloudIds = new Set(cloudIncome.map((e) => e.id));
+            const localOnly = localIncome.filter((e) => !cloudIds.has(e.id));
+            if (localOnly.length > 0) {
+              fireCloud(saveMultipleIncomeToCloud(localOnly));
+            }
+            const merged = [...localOnly, ...cloudIncome].sort((a, b) =>
+              b.date.localeCompare(a.date)
+            );
+            setData((prev) => ({ ...prev, incomeEntries: merged }));
+            return;
+          }
           const sorted = [...cloudIncome].sort((a, b) => b.date.localeCompare(a.date));
           setData((prev) => ({ ...prev, incomeEntries: sorted }));
         },
         onSpendEntries: (cloudSpend) => {
+          const localSpend = dataRef.current.spendEntries;
+          if (!spendHydrated) {
+            spendHydrated = true;
+            if (cloudSpend.length === 0 && localSpend.length > 0) {
+              fireCloud(saveMultipleSpendToCloud(localSpend));
+              return;
+            }
+            const cloudIds = new Set(cloudSpend.map((s) => s.id));
+            const localOnly = localSpend.filter((s) => !cloudIds.has(s.id));
+            if (localOnly.length > 0) {
+              fireCloud(saveMultipleSpendToCloud(localOnly));
+            }
+            const merged = [...localOnly, ...cloudSpend].sort((a, b) =>
+              b.date.localeCompare(a.date)
+            );
+            setData((prev) => ({ ...prev, spendEntries: merged }));
+            return;
+          }
           const sorted = [...cloudSpend].sort((a, b) => b.date.localeCompare(a.date));
           setData((prev) => ({ ...prev, spendEntries: sorted }));
         },
@@ -453,6 +526,10 @@ export default function App() {
     const target = currentData.students.find((s) => s.id === studentId);
     const prevIncome = currentData.incomeEntries;
     const nextIncome = removeStudentIncomeEntries(prevIncome, studentId);
+    const remaining = currentData.students.filter((s) => s.id !== studentId);
+    if (remaining.length === 0) {
+      allowEmptySaveRef.current = true;
+    }
 
     setData((prev) => ({
       ...prev,
@@ -463,6 +540,20 @@ export default function App() {
     fireCloud(syncStudentIncomeDeltaToCloud(studentId, prevIncome, nextIncome));
 
     addToast('info', `Deleted ${target?.name || 'Student'}`, 'Removed from Students Details & Profit/Loss ledger.');
+  };
+
+  const handleRestoreBackup = (restoredData: AppData, stats: BackupStats) => {
+    if (restoredData.students.length === 0) {
+      allowEmptySaveRef.current = true;
+    }
+    setData(restoredData);
+    saveAppData(restoredData, restoredData.students.length === 0);
+    fireCloud(pushFullDataToCloud(restoredData));
+    addToast(
+      'success',
+      'Backup Restored & Synced',
+      `Recovered ${stats.students} students, ${stats.incomeEntries} income entries, and ${stats.spendEntries} expenses.`
+    );
   };
 
   const handleApproveStudent = (studentId: string) => {
@@ -848,6 +939,7 @@ export default function App() {
           onSaveStudent={handleSaveStudent}
           onSetStudentStatus={handleSetStudentStatus}
           onDeleteStudent={handleDeleteStudent}
+          onRestoreBackup={handleRestoreBackup}
           onApproveStudent={handleApproveStudent}
           onRejectStudent={handleRejectStudent}
           onSaveCourse={handleSaveCourse}
