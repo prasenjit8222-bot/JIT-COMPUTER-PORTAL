@@ -118,6 +118,8 @@ export interface Student {
   mandatoryExamLabel?: string;
   lastQuarterlyExamDate?: string; // YYYY-MM-DD
   mandatoryExamClearedGlobalAt?: string; // ISO timestamp/date matching globalMandatoryExamTriggeredAt
+  seenQuizHashes?: string[]; // Per-student hashes of previously asked quiz questions (anti-repeat)
+  seenQuizSnippets?: string[]; // Recent question snippets sent to generator to prevent repeats
   // Official Certificate Fields (auto-populated & locked when status = Completed)
   photoDataUrl?: string; // Passport-size student photo (data URL)
   certificateNo?: string; // e.g. JITCTI 0112

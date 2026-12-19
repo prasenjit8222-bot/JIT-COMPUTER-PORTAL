@@ -21,6 +21,9 @@ import {
   Loader2,
   Sparkles,
   RotateCcw,
+  XCircle,
+  Lightbulb,
+  ArrowLeft,
 } from 'lucide-react';
 import { INSTITUTE_LOGO_IMAGE } from '../data/seedData';
 import {
@@ -64,7 +67,8 @@ interface StudentPortalProps {
   onSubmitExam: (
     studentId: string,
     submission: ExamSubmission,
-    unlockMandatory: boolean
+    unlockMandatory: boolean,
+    seenMeta?: { hashes: string[]; snippets: string[] }
   ) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', title: string, description?: string) => void;
 }
@@ -87,6 +91,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     questions: ExamQuestion[];
     language: QuizLanguage;
     source: 'ai' | 'bank';
+    newHashes: string[];
+    newSnippets: string[];
   } | null>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [lastResult, setLastResult] = useState<{
@@ -100,6 +106,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     language: QuizLanguage;
     source: 'ai' | 'bank';
     categoryBreakdown: Array<{ category: QuizCategory; correct: number; total: number }>;
+    questions: ExamQuestion[];
+    answers: Record<string, number>;
   } | null>(null);
 
   const course = useMemo(
@@ -158,9 +166,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     setIsGeneratingQuiz(true);
     try {
       const result = await generateDynamic15Quiz({
+        studentId: student.id,
         language: selectedLanguage,
         courseId: student.courseId,
         courseName: course?.name,
+        firestoreSeenHashes: student.seenQuizHashes,
+        firestoreSeenSnippets: student.seenQuizSnippets,
       });
 
       const langLabel = result.language === 'bn' ? 'বাংলা' : 'English';
@@ -176,8 +187,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         questions: result.questions,
         language: result.language,
         source: result.source,
+        newHashes: result.newHashes,
+        newSnippets: result.newSnippets,
       });
       setActiveView('exam');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       onNotify(
         'info',
         result.source === 'ai'
@@ -240,7 +254,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       source: examInProgress.source,
     };
 
-    onSubmitExam(student.id, submission, examInProgress.isMandatory);
+    onSubmitExam(student.id, submission, examInProgress.isMandatory, {
+      hashes: examInProgress.newHashes,
+      snippets: examInProgress.newSnippets,
+    });
 
     const categoryBreakdown = QUIZ_TOPICS.filter((c) => catMap.has(c)).map((category) => {
       const entry = catMap.get(category)!;
@@ -258,8 +275,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       language: examInProgress.language,
       source: examInProgress.source,
       categoryBreakdown,
+      questions: examInProgress.questions,
+      answers: { ...answers },
     });
     setExamInProgress(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
 
     onNotify(
       'success',
@@ -1060,136 +1080,444 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
             {activeView === 'exam' && (
               <div className="space-y-6">
-                {lastResult && (
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 space-y-4">
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="flex items-start gap-3">
-                        <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0 mt-0.5" />
-                        <div>
-                          <h3 className="font-display font-bold text-emerald-950 text-base">
-                            {lastResult.title} Completed!
-                          </h3>
-                          <p className="text-sm text-emerald-800 mt-0.5">
-                            You answered {lastResult.correctCount} of {lastResult.totalQuestions} correctly and earned{' '}
-                            <span className="font-mono-num font-bold">+{lastResult.score} points</span> ({lastResult.percentage}%).
-                          </p>
-                          {lastResult.unlockedDashboard && (
-                            <p className="text-xs font-semibold text-emerald-700 mt-1">
-                              Mandatory 3-Month Exam cleared — your portal is unlocked for the next 3 months.
-                            </p>
+                {lastResult ? (
+                  (() => {
+                    const isBn = lastResult.language === 'bn';
+                    const wrongCount = lastResult.questions.filter(
+                      (q) =>
+                        lastResult.answers[q.id] !== undefined &&
+                        lastResult.answers[q.id] !== q.correctIndex
+                    ).length;
+                    const unansweredCount = lastResult.questions.filter(
+                      (q) => lastResult.answers[q.id] === undefined
+                    ).length;
+                    const tone =
+                      lastResult.percentage >= 70
+                        ? {
+                            ring: 'border-emerald-200',
+                            badgeBg: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                            accent: 'text-emerald-700',
+                          }
+                        : lastResult.percentage >= 40
+                        ? {
+                            ring: 'border-blue-200',
+                            badgeBg: 'bg-blue-50 text-[#1E3A8A] border-blue-200',
+                            accent: 'text-[#1E3A8A]',
+                          }
+                        : {
+                            ring: 'border-amber-200',
+                            badgeBg: 'bg-amber-50 text-amber-800 border-amber-200',
+                            accent: 'text-amber-700',
+                          };
+
+                    return (
+                      <div className="space-y-6">
+                        {/* Top Summary Card */}
+                        <section
+                          className={`bg-white border ${tone.ring} rounded-2xl p-6 sm:p-8 space-y-6 shadow-xs`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-4">
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${tone.badgeBg}`}
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  {isBn ? 'ফলাফল ও উত্তর পর্যালোচনা' : 'Result & Answer Review'}
+                                </span>
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                  <Globe className="w-3 h-3" />
+                                  {isBn ? 'বাংলা' : 'English'}
+                                </span>
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                  <Sparkles className="w-3 h-3" />
+                                  {lastResult.source === 'ai' ? 'Fresh AI Set' : 'Dynamic Set'}
+                                </span>
+                              </div>
+                              <h2 className="font-display text-xl sm:text-2xl font-bold text-[#0F172A]">
+                                {lastResult.title}
+                              </h2>
+                              {lastResult.unlockedDashboard && (
+                                <p className="text-xs sm:text-sm font-semibold text-emerald-700">
+                                  {isBn
+                                    ? '৩ মাসের বাধ্যতামূলক পরীক্ষা সম্পন্ন হয়েছে — আপনার পোর্টাল আগামী ৩ মাসের জন্য আনলক করা হয়েছে।'
+                                    : 'Mandatory 3-Month Exam cleared — your portal is unlocked for the next 3 months.'}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLastResult(null);
+                                  setActiveView('overview');
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                              >
+                                <ArrowLeft className="w-4 h-4" />
+                                Back to Dashboard
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isGeneratingQuiz}
+                                onClick={() => void startExam(false)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] disabled:opacity-70 rounded-lg transition-colors whitespace-nowrap"
+                              >
+                                {isGeneratingQuiz ? (
+                                  <>
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                    {isBn ? 'নতুন প্রশ্ন তৈরি হচ্ছে...' : 'Generating...'}
+                                  </>
+                                ) : (
+                                  <>
+                                    <RotateCcw className="w-4 h-4" />
+                                    Start New Quiz
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Score, Points & Percentage Metrics */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
+                              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+                                {isBn ? 'স্কোর (সঠিক উত্তর)' : 'Score'}
+                              </p>
+                              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-[#0F172A] mt-1">
+                                {lastResult.correctCount} / {lastResult.totalQuestions}
+                              </p>
+                              <p className="text-xs text-slate-500 mt-1 font-mono-num">
+                                <span className="text-emerald-700 font-semibold">
+                                  {lastResult.correctCount} {isBn ? 'সঠিক' : 'Correct'}
+                                </span>
+                                {' · '}
+                                <span className="text-red-600 font-semibold">
+                                  {wrongCount} {isBn ? 'ভুল' : 'Wrong'}
+                                </span>
+                                {unansweredCount > 0 && (
+                                  <>
+                                    {' · '}
+                                    <span className="text-slate-600 font-semibold">
+                                      {unansweredCount} {isBn ? 'উত্তরহীন' : 'Skipped'}
+                                    </span>
+                                  </>
+                                )}
+                              </p>
+                            </div>
+
+                            <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4">
+                              <p className="text-xs font-semibold text-emerald-700 uppercase tracking-wide">
+                                {isBn ? 'অর্জিত পয়েন্ট' : 'Points Earned'}
+                              </p>
+                              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-emerald-800 mt-1">
+                                +{lastResult.score} / {lastResult.maxScore}
+                              </p>
+                              <p className="text-xs text-emerald-700 mt-1">
+                                {isBn ? 'আপনার মোট পয়েন্টে যোগ হয়েছে' : 'Added to your portal points'}
+                              </p>
+                            </div>
+
+                            <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4">
+                              <p className="text-xs font-semibold text-[#1E3A8A] uppercase tracking-wide">
+                                {isBn ? 'শতকরা হার' : 'Percentage'}
+                              </p>
+                              <p className={`font-mono-num text-2xl sm:text-3xl font-bold mt-1 ${tone.accent}`}>
+                                {lastResult.percentage}%
+                              </p>
+                              <div className="h-1.5 w-full bg-white rounded-full overflow-hidden mt-2.5 border border-blue-100">
+                                <div
+                                  className="h-full bg-[#1E3A8A] rounded-full transition-all"
+                                  style={{ width: `${Math.min(100, Math.max(0, lastResult.percentage))}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Category Breakdown */}
+                          {lastResult.categoryBreakdown.length > 0 && (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-4 border-t border-slate-100">
+                              {lastResult.categoryBreakdown.map((item) => (
+                                <div
+                                  key={item.category}
+                                  className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5"
+                                >
+                                  <p className="text-[10px] font-bold text-slate-600 uppercase truncate">
+                                    {item.category}
+                                  </p>
+                                  <p className="font-mono-num text-sm font-bold text-[#0F172A] mt-0.5">
+                                    {item.correct} / {item.total}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
                           )}
+                        </section>
+
+                        {/* Question-by-Question Review (All 15 Questions) */}
+                        <section className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                            <div>
+                              <h3 className="font-display text-lg font-bold text-[#0F172A]">
+                                {isBn
+                                  ? `উত্তর পর্যালোচনা (${lastResult.questions.length}টি প্রশ্ন)`
+                                  : `Question-by-Question Review (${lastResult.questions.length} Questions)`}
+                              </h3>
+                              <p className="text-xs sm:text-sm text-slate-600">
+                                {isBn
+                                  ? 'প্রতিটি প্রশ্নের আপনার উত্তর, সঠিক উত্তর ও বিস্তারিত ব্যাখ্যা নিচে দেওয়া হলো।'
+                                  : 'Check your selected answer, the correct answer, and explanation for every question.'}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="space-y-4">
+                            {lastResult.questions.map((q, idx) => {
+                              const cat: QuizCategory = q.category || 'Basic Computer';
+                              const studentIdx = lastResult.answers[q.id];
+                              const isUnanswered = studentIdx === undefined;
+                              const isCorrect = !isUnanswered && studentIdx === q.correctIndex;
+                              const explanationText =
+                                (q.explanation && q.explanation.trim()) ||
+                                (isBn
+                                  ? `সঠিক উত্তর হলো: ${q.options[q.correctIndex]}।`
+                                  : `The correct answer is: ${q.options[q.correctIndex]}.`);
+
+                              return (
+                                <article
+                                  key={`${q.id}-${idx}`}
+                                  className={`bg-white border rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs ${
+                                    isCorrect
+                                      ? 'border-emerald-200'
+                                      : isUnanswered
+                                      ? 'border-slate-200'
+                                      : 'border-red-200'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-mono-num text-xs font-bold px-2.5 py-0.5 rounded-md bg-slate-900 text-white">
+                                        Q{idx + 1}
+                                      </span>
+                                      <span
+                                        className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${QUIZ_CATEGORY_STYLES[cat]}`}
+                                      >
+                                        {cat}
+                                      </span>
+                                    </div>
+
+                                    {isCorrect ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        <Check className="w-3.5 h-3.5" />
+                                        {isBn ? '✓ সঠিক' : '✓ Correct'}
+                                      </span>
+                                    ) : isUnanswered ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                        <AlertCircle className="w-3.5 h-3.5" />
+                                        {isBn ? 'উত্তর দেওয়া হয়নি' : 'Not Answered'}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-red-50 text-red-700 border border-red-200">
+                                        <XCircle className="w-3.5 h-3.5" />
+                                        {isBn ? '✕ ভুল' : '✕ Wrong'}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <p className="text-sm sm:text-base font-semibold text-[#0F172A] leading-relaxed">
+                                    {q.question}
+                                  </p>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    {q.options.map((opt, optIdx) => {
+                                      const isCorrectOpt = optIdx === q.correctIndex;
+                                      const isSelectedOpt = optIdx === studentIdx;
+
+                                      let cardClass =
+                                        'border-slate-200 bg-slate-50/50 text-slate-600';
+                                      let letterClass = 'bg-slate-200/80 text-slate-600';
+                                      let statusLabel: string | null = null;
+
+                                      if (isCorrectOpt) {
+                                        cardClass =
+                                          'border-emerald-400 bg-emerald-50 text-emerald-950 font-semibold';
+                                        letterClass = 'bg-emerald-600 text-white';
+                                        statusLabel = isSelectedOpt
+                                          ? isBn
+                                            ? 'আপনার উত্তর · সঠিক'
+                                            : 'Your Answer · Correct'
+                                          : isBn
+                                          ? 'সঠিক উত্তর'
+                                          : 'Correct Answer';
+                                      } else if (isSelectedOpt) {
+                                        cardClass =
+                                          'border-red-400 bg-red-50 text-red-950 font-semibold';
+                                        letterClass = 'bg-red-600 text-white';
+                                        statusLabel = isBn ? 'আপনার উত্তর' : 'Your Answer';
+                                      }
+
+                                      return (
+                                        <div
+                                          key={optIdx}
+                                          className={`px-3.5 py-3 rounded-xl border text-sm flex items-start justify-between gap-2.5 ${cardClass}`}
+                                        >
+                                          <div className="flex items-start gap-2.5 min-w-0">
+                                            <span
+                                              className={`w-6 h-6 rounded-md font-mono-num text-xs font-bold flex items-center justify-center shrink-0 mt-0.5 ${letterClass}`}
+                                            >
+                                              {String.fromCharCode(65 + optIdx)}
+                                            </span>
+                                            <span className="leading-snug">{opt}</span>
+                                          </div>
+                                          {statusLabel && (
+                                            <span
+                                              className={`text-[10px] font-bold uppercase tracking-wide whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full ${
+                                                isCorrectOpt
+                                                  ? 'bg-emerald-100 text-emerald-800'
+                                                  : 'bg-red-100 text-red-800'
+                                              }`}
+                                            >
+                                              {statusLabel}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {/* Explanation Box */}
+                                  <div className="bg-blue-50/60 border border-blue-200/80 rounded-xl px-4 py-3 flex items-start gap-2.5">
+                                    <Lightbulb className="w-4 h-4 text-[#1E3A8A] shrink-0 mt-0.5" />
+                                    <div className="text-xs sm:text-sm leading-relaxed text-slate-800">
+                                      <span className="font-bold text-[#1E3A8A] mr-1.5">
+                                        {isBn ? 'ব্যাখ্যা:' : 'Explanation:'}
+                                      </span>
+                                      <span>{explanationText}</span>
+                                    </div>
+                                  </div>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        </section>
+
+                        {/* Bottom Actions Bar */}
+                        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+                          <p className="text-xs sm:text-sm text-slate-600 font-medium">
+                            {isBn
+                              ? 'আরও অনুশীলন করতে নতুন কুইজ শুরু করুন — প্রতিবার নতুন ১৫টি প্রশ্ন পাবেন।'
+                              : 'Ready for another round? Every new quiz generates 15 fresh, non-repeating questions.'}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLastResult(null);
+                                setActiveView('overview');
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                            >
+                              <ArrowLeft className="w-4 h-4" />
+                              Back to Dashboard
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isGeneratingQuiz}
+                              onClick={() => void startExam(false)}
+                              className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] disabled:opacity-70 rounded-lg transition-colors whitespace-nowrap"
+                            >
+                              {isGeneratingQuiz ? (
+                                <>
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                  {isBn ? 'নতুন প্রশ্ন তৈরি হচ্ছে...' : 'Generating...'}
+                                </>
+                              ) : (
+                                <>
+                                  <RotateCcw className="w-4 h-4" />
+                                  Start New Quiz
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={isGeneratingQuiz}
-                          onClick={() => void startExam(false)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          New Fresh Quiz
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLastResult(null)}
-                          className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 px-2 py-1"
-                        >
-                          Dismiss
-                        </button>
-                      </div>
-                    </div>
-
-                    {lastResult.categoryBreakdown.length > 0 && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-emerald-200/80">
-                        {lastResult.categoryBreakdown.map((item) => (
-                          <div
-                            key={item.category}
-                            className="bg-white/80 border border-emerald-200 rounded-lg px-3 py-2"
-                          >
-                            <p className="text-[10px] font-bold text-slate-600 uppercase truncate">
-                              {item.category}
-                            </p>
-                            <p className="font-mono-num text-sm font-bold text-emerald-800 mt-0.5">
-                              {item.correct} / {item.total}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-xs">
-                  <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-[#1E3A8A] uppercase tracking-wide">
-                          {course?.code || 'JIT'} Practice &amp; Quarterly Center
-                        </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                          <Sparkles className="w-3 h-3" />
-                          Dynamic Non-Repeating
-                        </span>
-                      </div>
-                      <h2 className="font-display text-xl font-bold text-[#0F172A] mt-1">
-                        15-Question Mixed MCQ Exam
-                      </h2>
-                      <p className="text-sm text-slate-600 mt-1 max-w-xl">
-                        Every session generates 15 fresh questions mixed across all 4 topics. Practice anytime to earn points.
-                      </p>
-                    </div>
-                    {nextMandatoryDueInfo && (
-                      <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs shrink-0">
-                        <p className="text-slate-500 font-medium">3-Month Mandatory Exam</p>
-                        <p className="font-mono-num font-bold text-[#0F172A] mt-0.5">
-                          Due in {nextMandatoryDueInfo.daysLeft} days ({nextMandatoryDueInfo.dueDateLabel})
+                    );
+                  })()
+                ) : (
+                  <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-[#1E3A8A] uppercase tracking-wide">
+                            {course?.code || 'JIT'} Practice &amp; Quarterly Center
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            <Sparkles className="w-3 h-3" />
+                            Dynamic Non-Repeating
+                          </span>
+                        </div>
+                        <h2 className="font-display text-xl font-bold text-[#0F172A] mt-1">
+                          15-Question Mixed MCQ Exam
+                        </h2>
+                        <p className="text-sm text-slate-600 mt-1 max-w-xl">
+                          Every session generates 15 fresh questions mixed across all 4 topics. Practice anytime to earn points.
                         </p>
                       </div>
-                    )}
-                  </div>
-
-                  {/* 4 Mixed Topic Chips */}
-                  <div className="flex flex-wrap gap-2">
-                    <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['Basic Computer']}`}>
-                      4 Basic Computer
-                    </span>
-                    <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['MS Office']}`}>
-                      4 MS Office
-                    </span>
-                    <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['General Knowledge']}`}>
-                      4 General Knowledge
-                    </span>
-                    <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['Googly / Logic']}`}>
-                      3 Googly / Logic
-                    </span>
-                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-mono-num font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                      Total: 15 Qs · 150 Pts
-                    </span>
-                  </div>
-
-                  <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-                    {renderLanguageSelector()}
-                    <button
-                      type="button"
-                      disabled={isGeneratingQuiz}
-                      onClick={() => void startExam(false)}
-                      className="inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] disabled:opacity-70 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                    >
-                      {isGeneratingQuiz ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          Generating Fresh 15 Qs...
-                        </>
-                      ) : (
-                        <>
-                          Start Practice Quiz (15 Qs)
-                          <ArrowRight className="w-4 h-4" />
-                        </>
+                      {nextMandatoryDueInfo && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs shrink-0">
+                          <p className="text-slate-500 font-medium">3-Month Mandatory Exam</p>
+                          <p className="font-mono-num font-bold text-[#0F172A] mt-0.5">
+                            Due in {nextMandatoryDueInfo.daysLeft} days ({nextMandatoryDueInfo.dueDateLabel})
+                          </p>
+                        </div>
                       )}
-                    </button>
-                  </div>
-                </section>
+                    </div>
+
+                    {/* 4 Mixed Topic Chips */}
+                    <div className="flex flex-wrap gap-2">
+                      <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['Basic Computer']}`}>
+                        4 Basic Computer
+                      </span>
+                      <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['MS Office']}`}>
+                        4 MS Office
+                      </span>
+                      <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['General Knowledge']}`}>
+                        4 General Knowledge
+                      </span>
+                      <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['Googly / Logic']}`}>
+                        3 Googly / Logic
+                      </span>
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-mono-num font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                        Total: 15 Qs · 150 Pts
+                      </span>
+                    </div>
+
+                    <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                      {renderLanguageSelector()}
+                      <button
+                        type="button"
+                        disabled={isGeneratingQuiz}
+                        onClick={() => void startExam(false)}
+                        className="inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] disabled:opacity-70 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {isGeneratingQuiz ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            Generating Fresh 15 Qs...
+                          </>
+                        ) : (
+                          <>
+                            Start Practice Quiz (15 Qs)
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </section>
+                )}
 
                 <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
                   <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">

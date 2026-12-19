@@ -8,6 +8,7 @@ import {
   CartesianGrid,
   Tooltip,
   Legend,
+  LabelList,
 } from 'recharts';
 import {
   TrendingUp,
@@ -413,7 +414,7 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
     setSelectedStudentGroup((prev) => (prev === group ? null : group));
   };
 
-  // Recharts Year-long Month-by-Month Data (Income vs. Spend) — uses exact calculateMonthlyLedger per month
+  // Recharts Year-long Month-by-Month Data (3 Separate Bars) — uses exact calculateMonthlyLedger per month
   const chartYear = viewMode === 'monthly' ? selectedMonthKey.slice(0, 4) : selectedYear;
   const monthlyChartData = useMemo(() => {
     return MONTH_SHORT_NAMES.map((label, idx) => {
@@ -421,14 +422,46 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
       const m = calculateMonthlyLedger(data, mKey);
       return {
         month: label,
-        Income: m.totalIncome,
+        'Student Income': m.courseIncome + m.regularIncome,
+        'Cyber Café Income': m.cafeIncome,
         Spend: m.totalSpend,
-        Course: m.courseIncome,
-        Regular: m.regularIncome,
-        'Cyber Café': m.cafeIncome,
       };
     });
   }, [data, chartYear]);
+
+  const formatYAxisTick = (val: number): string => {
+    if (val <= 0) return '₹0';
+    if (val >= 1000) {
+      const k = Math.round((val / 1000) * 100) / 100;
+      return `₹${k}k`;
+    }
+    return `₹${Math.round(val)}`;
+  };
+
+  const renderBarAmountLabel = (color: string) => (props: {
+    x?: number | string;
+    y?: number | string;
+    width?: number | string;
+    value?: unknown;
+  }) => {
+    const num = Number(props.value) || 0;
+    if (num <= 0) return <g />;
+    const x = Number(props.x) || 0;
+    const y = Number(props.y) || 0;
+    const width = Number(props.width) || 0;
+    return (
+      <text
+        x={x + width / 2}
+        y={y - 6}
+        fill={color}
+        textAnchor="middle"
+        fontSize={9}
+        fontWeight={700}
+      >
+        {formatINR(num)}
+      </text>
+    );
+  };
 
   // Category Breakdown for selected period
   const categoryBreakdownData = useMemo(
@@ -1046,26 +1079,69 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
               </p>
             </div>
           </div>
-          <div className="h-64 sm:h-72 w-full">
+          <div className="h-72 sm:h-80 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={monthlyChartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+              <BarChart
+                data={monthlyChartData}
+                margin={{ top: 26, right: 12, left: 4, bottom: 0 }}
+                barGap={2}
+                barCategoryGap="18%"
+              >
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#475569' }} />
                 <YAxis
+                  allowDecimals={false}
                   tick={{ fontSize: 11, fill: '#475569' }}
-                  tickFormatter={(v) => `₹${v >= 1000 ? `${Math.round(v / 1000)}k` : v}`}
+                  tickFormatter={(v) => formatYAxisTick(Number(v) || 0)}
                 />
                 <Tooltip
-                  formatter={(value: unknown) => formatINR(Number(value) || 0)}
+                  formatter={(value: unknown, name: unknown) => [
+                    formatINR(Number(value) || 0),
+                    String(name ?? ''),
+                  ]}
                   contentStyle={{
                     borderRadius: '10px',
                     borderColor: '#CBD5E1',
                     fontSize: '12px',
                   }}
                 />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Bar dataKey="Income" fill="#1E3A8A" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Spend" fill="#DC2626" radius={[4, 4, 0, 0]} />
+                <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+                <Bar
+                  dataKey="Student Income"
+                  fill="#1e3a8a"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={24}
+                >
+                  <LabelList
+                    dataKey="Student Income"
+                    position="top"
+                    content={renderBarAmountLabel('#1e3a8a')}
+                  />
+                </Bar>
+                <Bar
+                  dataKey="Cyber Café Income"
+                  fill="#0d9488"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={24}
+                >
+                  <LabelList
+                    dataKey="Cyber Café Income"
+                    position="top"
+                    content={renderBarAmountLabel('#0f766e')}
+                  />
+                </Bar>
+                <Bar
+                  dataKey="Spend"
+                  fill="#dc2626"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={24}
+                >
+                  <LabelList
+                    dataKey="Spend"
+                    position="top"
+                    content={renderBarAmountLabel('#dc2626')}
+                  />
+                </Bar>
               </BarChart>
             </ResponsiveContainer>
           </div>

@@ -227,12 +227,20 @@ export default function App() {
   const handleSubmitExam = (
     studentId: string,
     submission: ExamSubmission,
-    unlockMandatory: boolean
+    unlockMandatory: boolean,
+    seenMeta?: { hashes: string[]; snippets: string[] }
   ) => {
     const currentData = dataRef.current;
     const existing = currentData.students.find((s) => s.id === studentId);
     if (!existing) return;
     hasMutatedRef.current = true;
+
+    const mergedHashes = seenMeta?.hashes?.length
+      ? Array.from(new Set([...seenMeta.hashes, ...(existing.seenQuizHashes || [])])).slice(0, 300)
+      : existing.seenQuizHashes;
+    const mergedSnippets = seenMeta?.snippets?.length
+      ? Array.from(new Set([...seenMeta.snippets, ...(existing.seenQuizSnippets || [])])).slice(0, 40)
+      : existing.seenQuizSnippets;
 
     const updatedStudent: Student = {
       ...existing,
@@ -243,6 +251,8 @@ export default function App() {
       mandatoryExamClearedGlobalAt: unlockMandatory
         ? currentData.globalMandatoryExamTriggeredAt
         : existing.mandatoryExamClearedGlobalAt,
+      ...(mergedHashes ? { seenQuizHashes: mergedHashes } : {}),
+      ...(mergedSnippets ? { seenQuizSnippets: mergedSnippets } : {}),
       notifications: [
         {
           id: `not-${Date.now()}`,
