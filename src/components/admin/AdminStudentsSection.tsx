@@ -11,16 +11,23 @@ import {
   Award,
   Ban,
   Plus,
+  Upload,
+  Eye,
+  Download,
+  User,
 } from 'lucide-react';
 import { AppData, CourseStatus, Student } from '../../types';
 import {
   calculateStudentPaymentSummary,
   formatINR,
   formatReadableDate,
+  generateNextCertificateNo,
   getMonthSequence,
+  getShortGradeFromPoints,
   getTodayISO,
   normalizePhone,
 } from '../../utils/helpers';
+import { CertificateRenderer, exportOfficialCertificate } from '../CertificateRenderer';
 
 export interface StudentFormPayload {
   id?: string;
@@ -32,6 +39,11 @@ export interface StudentFormPayload {
   monthlyFee: number;
   paidMonths: string[];
   courseStatus: CourseStatus;
+  photoDataUrl?: string;
+  certificateNo?: string;
+  certificateDuration?: string;
+  certificateGrade?: string;
+  certificateIssuedYear?: string;
 }
 
 interface AdminStudentsSectionProps {
@@ -71,7 +83,16 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   const [extraFutureMonths, setExtraFutureMonths] = useState(0);
   const [status, setStatus] = useState<CourseStatus>('Active');
 
-  // Delete Confirmation Modal
+  // Certificate Fields (Optional — Auto-populated on Completed)
+  const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>(undefined);
+  const [certificateNo, setCertificateNo] = useState('');
+  const [certificateDuration, setCertificateDuration] = useState('');
+  const [certificateGrade, setCertificateGrade] = useState('A+');
+  const [certificateIssuedYear, setCertificateIssuedYear] = useState(String(new Date().getFullYear()));
+
+  // Preview Certificate Modal & Delete Confirmation Modal
+  const [previewStudent, setPreviewStudent] = useState<Student | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
 
   const approvedStudents = useMemo(
@@ -130,20 +151,27 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   }, [formMonths, paidMonths, monthlyFee]);
 
   const openAddModal = () => {
+    const firstCourse = data.courses[0];
     setEditingId(null);
     setFullName('');
     setContactPhone('');
     setEmail('');
-    setCourseId(data.courses[0]?.id || '');
+    setCourseId(firstCourse?.id || '');
     setJoiningDate(getTodayISO());
     setMonthlyFee('');
     setPaidMonths([]);
     setExtraFutureMonths(0);
     setStatus('Active');
+    setPhotoDataUrl(undefined);
+    setCertificateNo('');
+    setCertificateDuration(firstCourse?.duration.toLowerCase() || '');
+    setCertificateGrade('A+');
+    setCertificateIssuedYear(String(new Date().getFullYear()));
     setModalOpen(true);
   };
 
   const openEditModal = (student: Student) => {
+    const stCourse = data.courses.find((c) => c.id === student.courseId);
     setEditingId(student.id);
     setFullName(student.name);
     setContactPhone(student.phone);
@@ -154,7 +182,94 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     setPaidMonths(Array.isArray(student.paidMonths) ? [...student.paidMonths] : []);
     setExtraFutureMonths(0);
     setStatus(student.courseStatus);
+    setPhotoDataUrl(student.photoDataUrl);
+    setCertificateNo(student.certificateNo || '');
+    setCertificateDuration(
+      student.certificateDuration || stCourse?.duration.toLowerCase() || ''
+    );
+    setCertificateGrade(student.certificateGrade || getShortGradeFromPoints(student.examPoints));
+    setCertificateIssuedYear(
+      student.certificateIssuedYear ||
+        (student.completionDate ? student.completionDate.slice(0, 4) : String(new Date().getFullYear()))
+    );
     setModalOpen(true);
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      onNotify('warning', 'Photo Too Large', 'Please choose an image smaller than 4 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawUrl) return;
+      // Resize passport photo cleanly to 320x400 JPEG so LocalStorage stays lightweight
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const targetW = 320;
+        const targetH = 400;
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setPhotoDataUrl(rawUrl);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, targetW, targetH);
+        const imgAspect = img.width / img.height;
+        const boxAspect = targetW / targetH;
+        let sx = 0;
+        let sy = 0;
+        let sw = img.width;
+        let sh = img.height;
+        if (imgAspect > boxAspect) {
+          sw = img.height * boxAspect;
+          sx = (img.width - sw) / 2;
+        } else {
+          sh = img.width / boxAspect;
+          sy = (img.height - sh) / 2;
+        }
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+        setPhotoDataUrl(canvas.toDataURL('image/jpeg', 0.85));
+        onNotify('success', 'Student Photo Ready', 'Passport photo attached for certificate generation.');
+      };
+      img.onerror = () => setPhotoDataUrl(rawUrl);
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleStatusChangeInModal = (nextStatus: CourseStatus) => {
+    setStatus(nextStatus);
+    if (nextStatus === 'Completed' && !certificateNo.trim()) {
+      const nextNo = generateNextCertificateNo(data.students);
+      setCertificateNo(nextNo);
+    }
+    if (nextStatus === 'Completed' && !certificateDuration.trim()) {
+      const c = data.courses.find((item) => item.id === courseId);
+      setCertificateDuration(c?.duration.toLowerCase() || '12 months');
+    }
+    if (nextStatus === 'Completed' && !certificateIssuedYear.trim()) {
+      setCertificateIssuedYear(String(new Date().getFullYear()));
+    }
+  };
+
+  const handleQuickDownload = async (student: Student, format: 'png' | 'pdf') => {
+    setDownloadingId(`${student.id}-${format}`);
+    try {
+      const course = data.courses.find((c) => c.id === student.courseId);
+      const file = await exportOfficialCertificate(student, course, data.certificateConfig, format);
+      onNotify('success', 'Certificate Downloaded', file);
+    } catch {
+      onNotify('error', 'Download Failed', 'Try opening Preview Certificate and clicking Print / Save PDF.');
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   const togglePaidMonth = (key: string) => {
@@ -197,6 +312,12 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       return;
     }
 
+    const selectedCourse = data.courses.find((c) => c.id === courseId);
+    const resolvedCertNo =
+      status === 'Completed'
+        ? certificateNo.trim() || generateNextCertificateNo(data.students)
+        : certificateNo.trim() || undefined;
+
     onSaveStudent({
       id: editingId || undefined,
       name: cleanedName,
@@ -207,6 +328,12 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       monthlyFee: numericFee,
       paidMonths,
       courseStatus: status,
+      photoDataUrl,
+      certificateNo: resolvedCertNo,
+      certificateDuration:
+        certificateDuration.trim() || selectedCourse?.duration.toLowerCase() || undefined,
+      certificateGrade: certificateGrade.trim() || 'A+',
+      certificateIssuedYear: certificateIssuedYear.trim() || String(new Date().getFullYear()),
     });
 
     setModalOpen(false);
@@ -398,11 +525,32 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                         <option value="Completed">Completed</option>
                       </select>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {st.courseStatus === 'Completed' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewStudent(st)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Preview Cert
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickDownload(st, 'pdf')}
+                              disabled={downloadingId === `${st.id}-pdf`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors disabled:opacity-60"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              PDF
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEditModal(st)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1E3A8A] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#1E3A8A] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                           Edit
@@ -417,6 +565,11 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                         </button>
                       </div>
                     </div>
+                    {st.courseStatus === 'Completed' && st.certificateNo && (
+                      <p className="text-[11px] font-mono-num font-semibold text-amber-800 pt-1">
+                        Certificate No: {st.certificateNo}
+                      </p>
+                    )}
                   </div>
                 );
               })}
@@ -497,9 +650,37 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                             <option value="Inactive">Inactive</option>
                             <option value="Completed">Completed</option>
                           </select>
+                          {st.courseStatus === 'Completed' && st.certificateNo && (
+                            <p className="text-[11px] font-mono-num font-bold text-amber-800 mt-1 whitespace-nowrap">
+                              {st.certificateNo}
+                            </p>
+                          )}
                         </td>
                         <td className="py-3.5 px-5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            {st.courseStatus === 'Completed' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewStudent(st)}
+                                  title="Preview Certificate"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  Preview
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickDownload(st, 'pdf')}
+                                  disabled={downloadingId === `${st.id}-pdf`}
+                                  title="Download Certificate PDF"
+                                  className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors disabled:opacity-60"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  PDF
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => openEditModal(st)}
@@ -722,13 +903,120 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                 </label>
                 <select
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as CourseStatus)}
+                  onChange={(e) => handleStatusChangeInModal(e.target.value as CourseStatus)}
                   className="w-full px-3.5 py-2 text-sm font-semibold border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="Active">Active (Full read-only dashboard &amp; MCQ exams)</option>
                   <option value="Inactive">Inactive (Blocks access with polite contact notice)</option>
-                  <option value="Completed">Completed (Shows only completion message &amp; certificate)</option>
+                  <option value="Completed">Completed (Auto-generates Certificate No &amp; Certificate)</option>
                 </select>
+              </div>
+
+              {/* 9. Official Certificate Details (Optional — shown on Certificate) */}
+              <div className="pt-3 border-t border-slate-200 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#1E3A8A] uppercase tracking-wide flex items-center gap-1.5">
+                    <Award className="w-4 h-4" />
+                    Certificate Details (Optional)
+                  </p>
+                  {status === 'Completed' && (
+                    <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                      Auto-issued on Save
+                    </span>
+                  )}
+                </div>
+
+                {/* Passport-size Photo Upload */}
+                <div className="flex items-center gap-3.5">
+                  <div className="w-16 h-20 rounded-lg border border-slate-300 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
+                    {photoDataUrl ? (
+                      <img src={photoDataUrl} alt="Student preview" className="w-full h-full object-cover" />
+                    ) : (
+                      <User className="w-6 h-6 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <p className="text-xs font-semibold text-slate-700">Student Passport Photo</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1E3A8A] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer transition-colors">
+                        <Upload className="w-3.5 h-3.5" />
+                        {photoDataUrl ? 'Change Photo' : 'Upload Photo'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handlePhotoUpload}
+                          className="hidden"
+                        />
+                      </label>
+                      {photoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setPhotoDataUrl(undefined)}
+                          className="text-xs font-medium text-red-600 hover:underline"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Certificate No
+                    </label>
+                    <input
+                      type="text"
+                      value={certificateNo}
+                      onChange={(e) => setCertificateNo(e.target.value)}
+                      placeholder="Auto (e.g. JITCTI 0112)"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Course Duration
+                    </label>
+                    <input
+                      type="text"
+                      value={certificateDuration}
+                      onChange={(e) => setCertificateDuration(e.target.value)}
+                      placeholder="e.g. 12 months / 24 months"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Grade</label>
+                    <select
+                      value={certificateGrade}
+                      onChange={(e) => setCertificateGrade(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-semibold"
+                    >
+                      <option value="A+">A+</option>
+                      <option value="A">A</option>
+                      <option value="B+">B+</option>
+                      <option value="B">B</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Certificate Issued Year
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={certificateIssuedYear}
+                      onChange={(e) => setCertificateIssuedYear(e.target.value)}
+                      placeholder="e.g. 2026"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-slate-100">
@@ -747,6 +1035,45 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* PREVIEW & DOWNLOAD CERTIFICATE MODAL */}
+      {previewStudent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div className="bg-white rounded-2xl max-w-3xl w-full border border-slate-200 shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col">
+            <div className="px-5 py-3.5 bg-[#0F172A] text-white flex items-center justify-between gap-3 shrink-0 no-print">
+              <div className="min-w-0">
+                <h3 className="font-display font-bold text-sm sm:text-base truncate">
+                  Official Certificate — {previewStudent.name}
+                </h3>
+                <p className="text-xs text-slate-300 font-mono-num">
+                  {previewStudent.certificateNo || 'JITCTI 0112'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewStudent(null)}
+                aria-label="Close certificate preview"
+                className="p-1.5 text-slate-300 hover:text-white rounded-md"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 sm:p-6 overflow-y-auto bg-slate-100">
+              <CertificateRenderer
+                student={previewStudent}
+                course={data.courses.find((c) => c.id === previewStudent.courseId)}
+                config={data.certificateConfig}
+                showActions={true}
+                onActionSuccess={(msg) => onNotify('success', 'Certificate Ready', msg)}
+              />
+            </div>
           </div>
         </div>
       )}

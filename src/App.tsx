@@ -12,7 +12,9 @@ import {
 } from './types';
 import {
   calculateStudentPaymentSummary,
+  generateNextCertificateNo,
   generateRollId,
+  getShortGradeFromPoints,
   getTodayISO,
   loadAppData,
   saveAppData,
@@ -132,38 +134,76 @@ export default function App() {
   // --- ADMIN STUDENT ACTIONS ---
   const handleSaveStudent = (payload: StudentFormPayload) => {
     const today = getTodayISO();
+    const currentYear = String(new Date().getFullYear());
+    const course = data.courses.find((c) => c.id === payload.courseId);
+
     if (payload.id) {
-      setData((prev) => ({
-        ...prev,
-        students: prev.students.map((st) => {
-          if (st.id !== payload.id) return st;
-          const updated: Student = {
-            ...st,
-            name: payload.name,
-            phone: payload.phone,
-            email: payload.email,
-            courseId: payload.courseId,
-            admissionDate: payload.admissionDate,
-            monthlyFee: payload.monthlyFee,
-            paidMonths: [...payload.paidMonths].sort(),
-            courseStatus: payload.courseStatus,
-            completionDate:
+      let issuedCertNo = payload.certificateNo;
+      setData((prev) => {
+        const autoNo =
+          payload.courseStatus === 'Completed' && !payload.certificateNo
+            ? generateNextCertificateNo(prev.students)
+            : payload.certificateNo;
+        issuedCertNo = autoNo;
+        return {
+          ...prev,
+          students: prev.students.map((st) => {
+            if (st.id !== payload.id) return st;
+            const resolvedCertNo =
               payload.courseStatus === 'Completed'
-                ? st.completionDate || today
-                : undefined,
-            mandatoryExamDue:
-              payload.courseStatus === 'Active' ? st.mandatoryExamDue : false,
-          };
-          const summary = calculateStudentPaymentSummary(updated);
-          updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
-          return updated;
-        }),
-      }));
-      addToast('success', `Updated ${payload.name}`, 'Student record saved.');
+                ? payload.certificateNo || st.certificateNo || autoNo
+                : payload.certificateNo || st.certificateNo;
+            issuedCertNo = resolvedCertNo;
+            const updated: Student = {
+              ...st,
+              name: payload.name,
+              phone: payload.phone,
+              email: payload.email,
+              courseId: payload.courseId,
+              admissionDate: payload.admissionDate,
+              monthlyFee: payload.monthlyFee,
+              paidMonths: [...payload.paidMonths].sort(),
+              courseStatus: payload.courseStatus,
+              completionDate:
+                payload.courseStatus === 'Completed'
+                  ? st.completionDate || today
+                  : undefined,
+              mandatoryExamDue:
+                payload.courseStatus === 'Active' ? st.mandatoryExamDue : false,
+              photoDataUrl: payload.photoDataUrl,
+              certificateNo: resolvedCertNo,
+              certificateDuration:
+                payload.certificateDuration ||
+                st.certificateDuration ||
+                course?.duration.toLowerCase(),
+              certificateGrade:
+                payload.certificateGrade ||
+                st.certificateGrade ||
+                getShortGradeFromPoints(st.examPoints),
+              certificateIssuedYear:
+                payload.certificateIssuedYear || st.certificateIssuedYear || currentYear,
+            };
+            const summary = calculateStudentPaymentSummary(updated);
+            updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
+            return updated;
+          }),
+        };
+      });
+      addToast(
+        'success',
+        `Updated ${payload.name}`,
+        payload.courseStatus === 'Completed' && issuedCertNo
+          ? `Certificate saved & issued (${issuedCertNo}).`
+          : 'Student record saved.'
+      );
       return;
     }
 
     const rollId = generateRollId(data.students);
+    const certNo =
+      payload.courseStatus === 'Completed'
+        ? payload.certificateNo || generateNextCertificateNo(data.students)
+        : payload.certificateNo;
     const newStudent: Student = {
       id: `stu-${Date.now()}`,
       rollId,
@@ -185,6 +225,11 @@ export default function App() {
       examPoints: 0,
       examHistory: [],
       mandatoryExamDue: false,
+      photoDataUrl: payload.photoDataUrl,
+      certificateNo: certNo,
+      certificateDuration: payload.certificateDuration || course?.duration.toLowerCase(),
+      certificateGrade: payload.certificateGrade || 'A+',
+      certificateIssuedYear: payload.certificateIssuedYear || currentYear,
       notifications: [],
     };
     const summary = calculateStudentPaymentSummary(newStudent);
@@ -197,22 +242,48 @@ export default function App() {
     addToast(
       'success',
       `Added ${payload.name}`,
-      `Status: ${payload.courseStatus}. Student can now sign in with ${payload.phone}.`
+      payload.courseStatus === 'Completed' && certNo
+        ? `Certificate auto-generated (${certNo}).`
+        : `Status: ${payload.courseStatus}. Student can now sign in with ${payload.phone}.`
     );
   };
 
   const handleSetStudentStatus = (studentId: string, status: CourseStatus) => {
     const target = data.students.find((s) => s.id === studentId);
+    const targetCourse = data.courses.find((c) => c.id === target?.courseId);
     const today = getTodayISO();
+    const currentYear = String(new Date().getFullYear());
+    const nextCertNo =
+      status === 'Completed'
+        ? target?.certificateNo || generateNextCertificateNo(data.students)
+        : target?.certificateNo;
+
     setData((prev) => ({
       ...prev,
       students: prev.students.map((st) => {
         if (st.id !== studentId) return st;
+        const resolvedCertNo =
+          status === 'Completed'
+            ? st.certificateNo || nextCertNo || generateNextCertificateNo(prev.students)
+            : st.certificateNo;
         return {
           ...st,
           courseStatus: status,
           completionDate: status === 'Completed' ? st.completionDate || today : undefined,
           mandatoryExamDue: status === 'Active' ? st.mandatoryExamDue : false,
+          certificateNo: resolvedCertNo,
+          certificateDuration:
+            status === 'Completed'
+              ? st.certificateDuration || targetCourse?.duration.toLowerCase() || '12 months'
+              : st.certificateDuration,
+          certificateGrade:
+            status === 'Completed'
+              ? st.certificateGrade || getShortGradeFromPoints(st.examPoints)
+              : st.certificateGrade,
+          certificateIssuedYear:
+            status === 'Completed'
+              ? st.certificateIssuedYear || currentYear
+              : st.certificateIssuedYear,
         };
       }),
     }));
@@ -222,7 +293,7 @@ export default function App() {
       status === 'Inactive'
         ? 'Portal access blocked with polite contact notice.'
         : status === 'Completed'
-          ? 'Student will now see only their completion message & certificate.'
+          ? `Certificate auto-issued (${nextCertNo}) and unlocked for student download.`
           : 'Student dashboard access is active.'
     );
   };

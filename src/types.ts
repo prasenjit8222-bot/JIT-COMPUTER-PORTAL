@@ -95,6 +95,12 @@ export interface Student {
   mandatoryExamLabel?: string;
   lastQuarterlyExamDate?: string; // YYYY-MM-DD
   mandatoryExamClearedGlobalAt?: string; // ISO timestamp/date matching globalMandatoryExamTriggeredAt
+  // Official Certificate Fields (auto-populated & locked when status = Completed)
+  photoDataUrl?: string; // Passport-size student photo (data URL)
+  certificateNo?: string; // e.g. JITCTI 0112
+  certificateDuration?: string; // e.g. 24 months
+  certificateGrade?: string; // e.g. A+
+  certificateIssuedYear?: string; // e.g. 2026
   notifications: NotificationItem[];
 }
 
@@ -102,10 +108,17 @@ export interface CertificateConfig {
   instituteName: string;
   subtitle: string;
   registrationNo: string;
+  isoLine: string;
+  registerOffice: string;
+  qrTargetUrl: string;
+  closingLine1: string;
+  closingLine2: string;
   directorName: string;
   directorTitle: string;
   sealText: string;
-  templateMode: 'classic_gold' | 'royal_clean' | 'custom';
+  templateMode: 'official_jit' | 'classic_gold' | 'royal_clean' | 'custom';
+  isoBadgeDataUrl?: string;
+  accreditationCrestDataUrl?: string;
   customBackgroundDataUrl?: string;
   directorSignatureDataUrl?: string;
 }

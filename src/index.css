@@ -6,6 +6,7 @@
     --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     --font-serif-cert: 'Playfair Display', Georgia, serif;
+    --font-script-cert: 'Great Vibes', 'Playfair Display', Georgia, cursive;
   }
 
   body {
@@ -32,6 +33,10 @@
   font-family: var(--font-serif-cert);
 }
 
+.font-cert-script {
+  font-family: var(--font-script-cert);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -46,10 +51,19 @@ textarea:focus-visible {
   outline-offset: 2px;
 }
 
-/* Clean print rules for Certificates and Fee Receipts */
+/* Clean print rules for Portrait A4 Certificates */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
 @media print {
-  body {
+  html, body {
     background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   .no-print {
     display: none !important;
@@ -57,10 +71,13 @@ textarea:focus-visible {
   .print-only-area {
     display: block !important;
     position: static !important;
-    width: 100% !important;
+    width: 210mm !important;
+    height: 297mm !important;
+    max-width: none !important;
     box-shadow: none !important;
     border: none !important;
-    margin: 0 !important;
+    border-radius: 0 !important;
+    margin: 0 auto !important;
     padding: 0 !important;
   }
 }

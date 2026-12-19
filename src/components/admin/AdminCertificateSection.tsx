@@ -48,14 +48,14 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
     [data.courses, previewStudent]
   );
 
-  const handleFileUpload = (
+  const handleImageUpload = (
     e: React.ChangeEvent<HTMLInputElement>,
-    field: 'customBackgroundDataUrl' | 'directorSignatureDataUrl'
+    field: 'isoBadgeDataUrl' | 'accreditationCrestDataUrl' | 'customBackgroundDataUrl'
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
-      onNotify('warning', 'Image File Too Large', 'Please choose an image under 2 MB for LocalStorage persistence.');
+      onNotify('warning', 'Image File Too Large', 'Please choose an image under 2 MB.');
       return;
     }
     const reader = new FileReader();
@@ -69,8 +69,8 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
       }));
       onNotify(
         'info',
-        field === 'customBackgroundDataUrl' ? 'Custom Template Loaded' : 'Director Signature Loaded',
-        'Click "Save Certificate Template" to publish it to all completed students.'
+        'Image Loaded',
+        'Click "Save Official Template Settings" to apply across all certificates.'
       );
     };
     reader.readAsDataURL(file);
@@ -84,51 +84,50 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        {/* Left Configuration Form */}
+        {/* Left Official Template Settings Form */}
         <form
           onSubmit={handleSave}
           className="xl:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 h-fit no-print shadow-xs"
         >
           <div>
             <h2 className="font-display text-lg font-bold text-[#0F172A]">
-              Certificate Template Setup
+              Official Certificate Template
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Customize the institute template. Generate and download certificates for any student on the right.
+              Matches the official JIT Computer Training Institute Portrait A4 certificate. Sequential Certificate Nos start after <strong className="font-mono-num">JITCTI 0111</strong>.
             </p>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">Template Style</label>
-            <div className="grid grid-cols-3 gap-1.5">
-              {[
-                { id: 'classic_gold', label: 'Classic Gold' },
-                { id: 'royal_clean', label: 'Royal Blue' },
-                { id: 'custom', label: 'Custom Upload' },
-              ].map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      templateMode: opt.id as CertificateConfig['templateMode'],
-                    }))
-                  }
-                  className={`px-2.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                    draft.templateMode === opt.id
-                      ? 'bg-[#1E3A8A] border-[#1E3A8A] text-white'
-                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">Template Mode</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setDraft((prev) => ({ ...prev, templateMode: 'official_jit' }))}
+                className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                  draft.templateMode !== 'custom'
+                    ? 'bg-[#1E3A8A] border-[#1E3A8A] text-white'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Official JIT Frame
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraft((prev) => ({ ...prev, templateMode: 'custom' }))}
+                className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                  draft.templateMode === 'custom'
+                    ? 'bg-[#1E3A8A] border-[#1E3A8A] text-white'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Custom Background
+              </button>
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Institute Name</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Institute Heading</label>
             <input
               type="text"
               required
@@ -139,70 +138,123 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Subtitle / Accreditation</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">ISO 9001:2015 Line</label>
             <input
               type="text"
-              value={draft.subtitle}
-              onChange={(e) => setDraft({ ...draft, subtitle: e.target.value })}
+              value={draft.isoLine}
+              onChange={(e) => setDraft({ ...draft, isoLine: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Registration Number</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Register Office Address</label>
+            <textarea
+              rows={2}
+              value={draft.registerOffice}
+              onChange={(e) => setDraft({ ...draft, registerOffice: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              QR Code Target (Phone / Portal URL)
+            </label>
             <input
               type="text"
-              value={draft.registrationNo}
-              onChange={(e) => setDraft({ ...draft, registrationNo: e.target.value })}
+              value={draft.qrTargetUrl}
+              onChange={(e) => setDraft({ ...draft, qrTargetUrl: e.target.value })}
+              placeholder="tel:+918961260151"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Director Name</label>
-              <input
-                type="text"
-                value={draft.directorName}
-                onChange={(e) => setDraft({ ...draft, directorName: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Director Title</label>
-              <input
-                type="text"
-                value={draft.directorTitle}
-                onChange={(e) => setDraft({ ...draft, directorTitle: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-          </div>
-
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Official Seal Label</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Closing Message Line 1</label>
             <input
               type="text"
-              value={draft.sealText}
-              onChange={(e) => setDraft({ ...draft, sealText: e.target.value })}
+              value={draft.closingLine1}
+              onChange={(e) => setDraft({ ...draft, closingLine1: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
 
-          {/* Custom Background Upload */}
-          <div className="pt-2 border-t border-slate-100 space-y-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Custom Certificate Background Image (Optional)
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Closing Message Line 2</label>
+            <input
+              type="text"
+              value={draft.closingLine2}
+              onChange={(e) => setDraft({ ...draft, closingLine2: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          {/* Static Seal & Crest Upload Slots */}
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <p className="text-xs font-semibold text-slate-700">Official Seals &amp; Crests (Optional Override)</p>
+
+            <div className="flex items-center gap-2">
+              <label className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors">
+                <Upload className="w-3.5 h-3.5" />
+                {draft.isoBadgeDataUrl ? 'Replace ISO 9001:2015 Badge' : 'Upload ISO 9001:2015 Badge'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => handleImageUpload(e, 'isoBadgeDataUrl')}
+                  className="hidden"
+                />
               </label>
+              {draft.isoBadgeDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => setDraft((prev) => ({ ...prev, isoBadgeDataUrl: undefined }))}
+                  aria-label="Reset ISO badge"
+                  className="p-2 text-red-600 hover:bg-red-50 rounded-lg border border-slate-200"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors">
+                <Upload className="w-3.5 h-3.5" />
+                {draft.accreditationCrestDataUrl
+                  ? 'Replace Scotland Crest'
+                  : 'Upload Scotland Accredited Crest'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => handleImageUpload(e, 'accreditationCrestDataUrl')}
+                  className="hidden"
+                />
+              </label>
+              {draft.accreditationCrestDataUrl && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((prev) => ({ ...prev, accreditationCrestDataUrl: undefined }))
+                  }
+                  aria-label="Reset Scotland crest"
+                  className="p-2 text-red-600 hover:bg-red-50 rounded-lg border border-slate-200"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {draft.templateMode === 'custom' && (
               <div className="flex items-center gap-2">
                 <label className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors">
                   <Upload className="w-3.5 h-3.5" />
-                  {draft.customBackgroundDataUrl ? 'Replace Background Image' : 'Upload Background (JPG/PNG)'}
+                  {draft.customBackgroundDataUrl
+                    ? 'Replace Custom Frame Image'
+                    : 'Upload Custom A4 Background'}
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={(e) => handleFileUpload(e, 'customBackgroundDataUrl')}
+                    onChange={(e) => handleImageUpload(e, 'customBackgroundDataUrl')}
                     className="hidden"
                   />
                 </label>
@@ -213,7 +265,7 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
                       setDraft((prev) => ({
                         ...prev,
                         customBackgroundDataUrl: undefined,
-                        templateMode: 'classic_gold',
+                        templateMode: 'official_jit',
                       }))
                     }
                     aria-label="Remove custom background"
@@ -223,37 +275,7 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
                   </button>
                 )}
               </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Director Signature Image (Optional PNG)
-              </label>
-              <div className="flex items-center gap-2">
-                <label className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors">
-                  <Upload className="w-3.5 h-3.5" />
-                  {draft.directorSignatureDataUrl ? 'Replace Signature Image' : 'Upload Signature Image'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => handleFileUpload(e, 'directorSignatureDataUrl')}
-                    className="hidden"
-                  />
-                </label>
-                {draft.directorSignatureDataUrl && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft((prev) => ({ ...prev, directorSignatureDataUrl: undefined }))
-                    }
-                    aria-label="Remove signature image"
-                    className="p-2 text-red-600 hover:bg-red-50 rounded-lg border border-slate-200"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            </div>
+            )}
           </div>
 
           <button
@@ -261,23 +283,23 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors"
           >
             <Save className="w-4 h-4" />
-            Save Certificate Template
+            Save Official Template Settings
           </button>
         </form>
 
-        {/* Right Live Auto-Populated Preview & Downloader */}
+        {/* Right Live Portrait A4 Preview & Downloader */}
         <section className="xl:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 no-print">
             <div className="flex items-center gap-2">
               <Eye className="w-4 h-4 text-[#1E3A8A]" />
               <h3 className="font-display text-base font-bold text-[#0F172A]">
-                Certificate Generator &amp; Downloader
+                Live A4 Portrait Certificate Preview
               </h3>
             </div>
             {approvedStudents.length > 0 ? (
               <div className="flex items-center gap-2">
                 <label htmlFor="preview-student" className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                  Select Student:
+                  Student:
                 </label>
                 <select
                   id="preview-student"
@@ -294,7 +316,7 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
               </div>
             ) : (
               <span className="text-xs text-slate-500">
-                Template Layout Preview (No enrolled students yet)
+                Sample Layout Preview
               </span>
             )}
           </div>
@@ -303,9 +325,9 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
             student={
               previewStudent || {
                 id: 'template-placeholder',
-                rollId: 'JIT-2026-XXX',
-                name: 'Student Name',
-                phone: '',
+                rollId: 'JIT-2026-101',
+                name: 'Prasenjit Biswas',
+                phone: '+91 8961260151',
                 email: '',
                 courseId: data.courses[0]?.id || '',
                 admissionDate: new Date().toISOString().slice(0, 10),
@@ -314,12 +336,16 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
                 paidMonths: [],
                 approvalStatus: 'Approved',
                 courseStatus: 'Completed',
+                certificateNo: 'JITCTI 0112',
+                certificateDuration: '24 months',
+                certificateGrade: 'A+',
+                certificateIssuedYear: String(new Date().getFullYear()),
                 scheduledDays: [],
                 attendance: [],
                 feeStatus: 'Paid',
                 autoReminderEnabled: false,
                 feeHistory: [],
-                examPoints: 100,
+                examPoints: 160,
                 examHistory: [],
                 mandatoryExamDue: false,
                 notifications: [],
@@ -327,7 +353,7 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
             }
             course={previewCourse || data.courses[0]}
             config={draft}
-            showActions={Boolean(previewStudent)}
+            showActions={true}
             onActionSuccess={(msg) => onNotify('success', 'Certificate Ready', msg)}
           />
         </section>

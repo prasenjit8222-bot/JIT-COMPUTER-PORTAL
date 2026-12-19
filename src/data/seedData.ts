@@ -3,6 +3,8 @@ import { AppData } from '../types';
 export const CAMPUS_LAB_IMAGE = '/src/assets/images/jit_campus_lab_1795068829238.jpg';
 export const DEFAULT_CERT_BG_IMAGE = '/src/assets/images/jit_certificate_bg_1795069041140.jpg';
 export const INSTITUTE_LOGO_IMAGE = '/assets/aistudio/image_d538eeeb.png';
+export const DEFAULT_ISO_BADGE_IMAGE = '/assets/cert/iso_badge.png';
+export const DEFAULT_SCOTLAND_CREST_IMAGE = '/assets/cert/scotland_crest.png';
 
 export const INITIAL_APP_DATA: AppData = {
   globalMandatoryExamLock: false,
@@ -15,13 +17,19 @@ export const INITIAL_APP_DATA: AppData = {
     officeHours: 'Monday to Saturday, 8:00 AM – 7:00 PM',
   },
   certificateConfig: {
-    instituteName: 'JHARNA INSTITUTE OF TECHNOLOGY (JIT)',
-    subtitle: 'JIT Computer Training Institute · ISO 9001:2015 Certified Centre',
-    registrationNo: 'Reg. No. JIT/IND/2018/0492',
+    instituteName: 'JIT COMPUTER TRAINING INSTITUTE',
+    subtitle: 'Jharna Institute of Technology (JIT) · ISO 9001:2015 Certified Centre',
+    registrationNo: 'INQ/WB-46794/0724',
+    isoLine: 'Quality Management System ISO 9001:2015 Certificate No: INQ/WB-46794/0724',
+    registerOffice:
+      'Register Office : 83/1 Dhara Para Road, Near Tuntepara Math, P.O and P.S, Barasat, Kolkata, West Bengal 700129',
+    qrTargetUrl: 'tel:+918961260151',
+    closingLine1: 'We Are Issuing A Training Certificate By Our Institute',
+    closingLine2: 'I wish you all the success, happiness, and BRIGHT FUTURE',
     directorName: 'Dr. Rajeev Kumar Sinha',
     directorTitle: 'Director & Principal',
-    sealText: 'JIT CERTIFIED · OFFICIAL SEAL',
-    templateMode: 'classic_gold',
+    sealText: 'ISO 9001:2015 CERTIFIED',
+    templateMode: 'official_jit',
   },
   courses: [
     {

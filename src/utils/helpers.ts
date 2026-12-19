@@ -72,11 +72,32 @@ export function loadAppData(): AppData {
     if (!parsed || !Array.isArray(parsed.students) || !Array.isArray(parsed.courses)) {
       return INITIAL_APP_DATA;
     }
+    const mergedCertConfig = {
+      ...INITIAL_APP_DATA.certificateConfig,
+      ...(parsed.certificateConfig || {}),
+      instituteName:
+        parsed.certificateConfig?.instituteName === 'JHARNA INSTITUTE OF TECHNOLOGY (JIT)'
+          ? INITIAL_APP_DATA.certificateConfig.instituteName
+          : parsed.certificateConfig?.instituteName ||
+            INITIAL_APP_DATA.certificateConfig.instituteName,
+      isoLine:
+        parsed.certificateConfig?.isoLine || INITIAL_APP_DATA.certificateConfig.isoLine,
+      registerOffice:
+        parsed.certificateConfig?.registerOffice ||
+        INITIAL_APP_DATA.certificateConfig.registerOffice,
+      qrTargetUrl:
+        parsed.certificateConfig?.qrTargetUrl || INITIAL_APP_DATA.certificateConfig.qrTargetUrl,
+      closingLine1:
+        parsed.certificateConfig?.closingLine1 || INITIAL_APP_DATA.certificateConfig.closingLine1,
+      closingLine2:
+        parsed.certificateConfig?.closingLine2 || INITIAL_APP_DATA.certificateConfig.closingLine2,
+      templateMode: parsed.certificateConfig?.templateMode || 'official_jit',
+    };
     return {
       ...parsed,
       students: parsed.students.map(normalizeStudent),
       instituteContact: INITIAL_APP_DATA.instituteContact,
-      certificateConfig: parsed.certificateConfig || INITIAL_APP_DATA.certificateConfig,
+      certificateConfig: mergedCertConfig,
       globalMandatoryExamLock: Boolean(parsed.globalMandatoryExamLock),
       globalMandatoryExamLabel:
         parsed.globalMandatoryExamLabel || INITIAL_APP_DATA.globalMandatoryExamLabel,
@@ -349,6 +370,38 @@ export function computeStudentGrade(points: number): string {
   if (points >= 100) return 'A (First Class)';
   if (points >= 60) return 'B+ (Merit)';
   return 'B (Pass)';
+}
+
+export function getShortGradeFromPoints(points: number): string {
+  if (points >= 150) return 'A+';
+  if (points >= 100) return 'A';
+  if (points >= 60) return 'B+';
+  return 'A';
+}
+
+/**
+ * Generates sequential Certificate No in exact format: JITCTI 0112, JITCTI 0113, ...
+ * Starts sequentially after JITCTI 0111 if no higher number exists.
+ */
+export function generateNextCertificateNo(existingStudents: Student[]): string {
+  let maxNum = 111;
+  existingStudents.forEach((s) => {
+    if (!s.certificateNo) return;
+    const match = s.certificateNo.match(/(\d+)\s*$/);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (!Number.isNaN(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  });
+  return `JITCTI ${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+export function buildCertificateFileName(studentName: string, certNo: string, ext: 'png' | 'pdf'): string {
+  const safeName = studentName.trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'Student';
+  const safeCert = certNo.trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'JITCTI';
+  return `JIT_Certificate_${safeName}_${safeCert}.${ext}`;
 }
 
 export function normalizePhone(val: string): string {

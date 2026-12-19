@@ -290,20 +290,27 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto mb-4">
               <Award className="w-7 h-7" />
             </div>
-            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 mb-3">
-              Completed
-            </span>
+            <div className="flex flex-wrap items-center justify-center gap-2 mb-3">
+              <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                Completed
+              </span>
+              {student.certificateNo && (
+                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-mono-num font-bold bg-blue-50 text-[#1E3A8A] border border-blue-200">
+                  {student.certificateNo}
+                </span>
+              )}
+            </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#0F172A]">
               {student.name}
             </h1>
             <p className="text-sm sm:text-base text-slate-600 mt-2.5 max-w-xl mx-auto leading-relaxed">
               Congratulations! You have successfully completed your{' '}
               <strong className="text-[#1E3A8A]">{course?.name || 'computer training'}</strong>{' '}
-              course at Jharna Institute of Technology (JIT). You can download your official certificate below.
+              course at JIT Computer Training Institute. Preview and download your official certificate below.
             </p>
           </section>
 
-          <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-xs">
+          <section className="bg-slate-100 border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-xs">
             <CertificateRenderer
               student={student}
               course={course}
