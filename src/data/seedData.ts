@@ -1,7 +1,6 @@
 import { AppData } from '../types';
 
 export const CAMPUS_LAB_IMAGE = '/src/assets/images/jit_campus_lab_1795068829238.jpg';
-export const DEFAULT_CERT_BG_IMAGE = '/src/assets/images/jit_certificate_bg_1795069041140.jpg';
 export const INSTITUTE_LOGO_IMAGE = '/assets/aistudio/image_d538eeeb.png';
 export const DEFAULT_ISO_BADGE_IMAGE = '/assets/cert/iso_badge.png';
 export const DEFAULT_SCOTLAND_CREST_IMAGE = '/assets/cert/scotland_crest.png';

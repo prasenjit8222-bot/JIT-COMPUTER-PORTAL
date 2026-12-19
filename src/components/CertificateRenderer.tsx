@@ -261,12 +261,32 @@ export async function exportOfficialCertificate(
   const headerTop = 185;
   try {
     const logo = await loadImage(INSTITUTE_LOGO_IMAGE);
-    const maxH = 225;
-    const aspect = logo.width > 0 && logo.height > 0 ? logo.width / logo.height : 1;
-    const drawW = Math.min(250, maxH * aspect);
-    const drawH = drawW / aspect;
+    const logoSize = 216;
+    const logoCx = 165 + logoSize / 2;
+    const logoCy = headerTop + logoSize / 2;
     ctx.save();
-    ctx.drawImage(logo, 165, headerTop + (maxH - drawH) / 2, drawW, drawH);
+    ctx.beginPath();
+    ctx.arc(logoCx, logoCy, logoSize / 2, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.clip();
+    const aspect = logo.width > 0 && logo.height > 0 ? logo.width / logo.height : 1;
+    let drawW = logoSize;
+    let drawH = logoSize;
+    if (aspect > 1) {
+      drawH = logoSize / aspect;
+    } else {
+      drawW = logoSize * aspect;
+    }
+    ctx.drawImage(logo, logoCx - drawW / 2, logoCy - drawH / 2, drawW, drawH);
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = '#DBEAFE';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(logoCx, logoCy, logoSize / 2, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   } catch {
     // skip logo if missing
@@ -306,7 +326,7 @@ export async function exportOfficialCertificate(
   });
 
   // ----- CERTIFICATE NUMBER ROW + TOP-RIGHT PASSPORT PHOTO -----
-  const certRowY = 700;
+  const certRowY = 695;
   ctx.textAlign = 'left';
   ctx.fillStyle = '#3B7DD8';
   ctx.font = '700 42px "Plus Jakarta Sans", Arial, sans-serif';
@@ -317,11 +337,11 @@ export async function exportOfficialCertificate(
   ctx.font = '800 44px "JetBrains Mono", monospace';
   ctx.fillText(certNo, 125 + labelW + 30, certRowY);
 
-  // Passport-size Student Photo Box (top-right)
+  // Passport-size Student Photo Box (top-right, cleanly above title row)
   const photoX = W - 365;
-  const photoY = 640;
-  const photoW = 225;
-  const photoH = 278;
+  const photoY = 615;
+  const photoW = 216;
+  const photoH = 265;
 
   ctx.save();
   ctx.fillStyle = '#F8FAFC';
@@ -370,29 +390,29 @@ export async function exportOfficialCertificate(
   }
   ctx.restore();
 
-  // ----- SCRIPT TITLE: "Certificate" + "OF COURSE COMPLETION" -----
+  // ----- SCRIPT TITLE: "Certificate" + "OF COURSE COMPLETION" (strictly below photo row) -----
   ctx.textAlign = 'center';
   ctx.fillStyle = '#2A7FC1';
-  ctx.font = '188px "Great Vibes", "Playfair Display", Georgia, cursive';
-  ctx.fillText('Certificate', W / 2 - 35, 920);
+  ctx.font = '184px "Great Vibes", "Playfair Display", Georgia, cursive';
+  ctx.fillText('Certificate', W / 2, 1020);
 
   ctx.fillStyle = '#1D5CA8';
   ctx.font = '700 32px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText('O F   C O U R S E   C O M P L E T I O N', W / 2 - 20, 978);
+  ctx.fillText('O F   C O U R S E   C O M P L E T I O N', W / 2, 1082);
 
   // Thin crisp ornamental divider under subtitle
   ctx.strokeStyle = '#93C5FD';
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.moveTo(410, 1005);
-  ctx.lineTo(1205, 1005);
+  ctx.moveTo(410, 1110);
+  ctx.lineTo(1244, 1110);
   ctx.stroke();
 
   // ----- DYNAMIC STUDENT BODY FIELDS (Blue labels, bold black values) -----
   const leftMargin = 125;
   const maxBodyRight = W - 125;
-  let y = 1115;
-  const lineGap = 108;
+  let y = 1205;
+  const lineGap = 98;
 
   // Row 1: This is certified that Mr/Ms [Full Name]
   ctx.textAlign = 'left';
@@ -464,26 +484,26 @@ export async function exportOfficialCertificate(
   // ----- CLOSING WISH MESSAGE (Centered Royal Blue) -----
   ctx.textAlign = 'center';
   ctx.fillStyle = '#2A63B8';
-  ctx.font = '500 38px "DM Sans", Arial, sans-serif';
+  ctx.font = '500 37px "DM Sans", Arial, sans-serif';
   ctx.fillText(
     config.closingLine1 || 'We Are Issuing A Training Certificate By Our Institute',
     W / 2,
-    y + 165
+    y + 135
   );
 
   ctx.fillStyle = '#3B7DD8';
-  ctx.font = '500 42px "DM Sans", Arial, sans-serif';
+  ctx.font = '500 41px "DM Sans", Arial, sans-serif';
   const wishLines = wrapCanvasText(
     ctx,
     config.closingLine2 || 'I wish you all the success, happiness, and BRIGHT FUTURE',
     1020
   );
   wishLines.slice(0, 2).forEach((line, idx) => {
-    ctx.fillText(line, W / 2, y + 265 + idx * 62);
+    ctx.fillText(line, W / 2, y + 215 + idx * 58);
   });
 
   // ----- FOOTER SEALS & SCANNABLE QR CODE ROW -----
-  const footerCenterY = 1975;
+  const footerCenterY = 2015;
 
   // Left: Gold ISO 9001:2015 Certified Badge
   try {
@@ -818,12 +838,14 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
           {/* 1. HEADER: Logo Left + Bold Royal Blue Heading */}
           <div>
             <div className="flex items-center gap-[3.2%]">
-              <img
-                src={INSTITUTE_LOGO_IMAGE}
-                alt="JIT Official Logo"
-                referrerPolicy="no-referrer"
-                className="w-[17%] aspect-square object-contain shrink-0"
-              />
+              <div className="w-[17%] aspect-square rounded-full bg-white ring-1 ring-blue-100 overflow-hidden shrink-0 flex items-center justify-center p-[1%]">
+                <img
+                  src={INSTITUTE_LOGO_IMAGE}
+                  alt="JIT Official Logo"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain rounded-full"
+                />
+              </div>
               <h2
                 className="flex-1 text-center font-display font-extrabold text-[#2A63B8] uppercase leading-[1.12] tracking-tight"
                 style={{ fontSize: '4.1cqi' }}

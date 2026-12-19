@@ -869,7 +869,20 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                   </label>
                   <select
                     value={courseId}
-                    onChange={(e) => setCourseId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const prevCourse = data.courses.find((c) => c.id === courseId);
+                      const nextCourse = data.courses.find((c) => c.id === nextId);
+                      setCourseId(nextId);
+                      if (
+                        nextCourse &&
+                        (!certificateDuration.trim() ||
+                          certificateDuration.trim().toLowerCase() ===
+                            (prevCourse?.duration || '').trim().toLowerCase())
+                      ) {
+                        setCertificateDuration(nextCourse.duration.toLowerCase());
+                      }
+                    }}
                     className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     {data.courses.map((c) => (
@@ -1031,16 +1044,20 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                 </select>
               </div>
 
-              {/* 9. Official Certificate Details (Optional — shown on Certificate) */}
+              {/* 9. Official Certificate Details (Saved Upfront — Auto-Issued on Completed) */}
               <div className="pt-3 border-t border-slate-200 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-bold text-[#1E3A8A] uppercase tracking-wide flex items-center gap-1.5">
                     <Award className="w-4 h-4" />
-                    Certificate Details (Optional)
+                    Certificate Details (Saved Upfront)
                   </p>
-                  {status === 'Completed' && (
-                    <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                      Auto-issued on Save
+                  {status === 'Completed' ? (
+                    <span className="text-[11px] font-semibold font-mono-num text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                      Auto-issues {certificateNo.trim() || generateNextCertificateNo(data.students)}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Auto-fills certificate when marked Completed
                     </span>
                   )}
                 </div>
