@@ -7,6 +7,8 @@ import {
   CourseStatus,
   ExamQuestion,
   ExamSubmission,
+  ProfitLossIncomeEntry,
+  SpendEntry,
   Student,
   ToastMessage,
 } from './types';
@@ -17,7 +19,9 @@ import {
   getShortGradeFromPoints,
   getTodayISO,
   loadAppData,
+  removeStudentIncomeEntries,
   saveAppData,
+  syncStudentIncomeEntries,
 } from './utils/helpers';
 import { AuthScreen } from './components/AuthScreen';
 import { StudentPortal } from './components/StudentPortal';
@@ -65,8 +69,12 @@ export default function App() {
       email: payload.email || '',
       courseId: payload.courseId,
       admissionDate: getTodayISO(),
+      studentType: 'Course',
+      admissionFee: 0,
+      admissionFeePaid: false,
       monthlyFee: 0,
       paidMonths: [],
+      paidMonthDates: {},
       approvalStatus: 'Pending',
       courseStatus: 'Active',
       scheduledDays: ['Mon', 'Wed', 'Fri'],
@@ -145,48 +153,59 @@ export default function App() {
             ? generateNextCertificateNo(prev.students)
             : payload.certificateNo;
         issuedCertNo = autoNo;
+        let syncedIncome = prev.incomeEntries;
+        const nextStudents = prev.students.map((st) => {
+          if (st.id !== payload.id) return st;
+          const resolvedCertNo =
+            payload.courseStatus === 'Completed'
+              ? payload.certificateNo || st.certificateNo || autoNo
+              : payload.certificateNo || st.certificateNo;
+          issuedCertNo = resolvedCertNo;
+          const updated: Student = {
+            ...st,
+            name: payload.name,
+            phone: payload.phone,
+            email: payload.email,
+            courseId: payload.courseId,
+            admissionDate: payload.admissionDate,
+            studentType: payload.studentType,
+            admissionFee: payload.admissionFee,
+            admissionFeePaid: payload.admissionFeePaid,
+            admissionFeePaidDate: payload.admissionFeePaid
+              ? payload.admissionFeePaidDate || st.admissionFeePaidDate || today
+              : undefined,
+            monthlyFee: payload.monthlyFee,
+            paidMonths: [...payload.paidMonths].sort(),
+            paidMonthDates: payload.paidMonthDates || {},
+            courseStatus: payload.courseStatus,
+            completionDate:
+              payload.courseStatus === 'Completed'
+                ? st.completionDate || today
+                : undefined,
+            mandatoryExamDue:
+              payload.courseStatus === 'Active' ? st.mandatoryExamDue : false,
+            photoDataUrl: payload.photoDataUrl,
+            certificateNo: resolvedCertNo,
+            certificateDuration:
+              payload.certificateDuration ||
+              st.certificateDuration ||
+              course?.duration.toLowerCase(),
+            certificateGrade:
+              payload.certificateGrade ||
+              st.certificateGrade ||
+              getShortGradeFromPoints(st.examPoints),
+            certificateIssuedYear:
+              payload.certificateIssuedYear || st.certificateIssuedYear || currentYear,
+          };
+          const summary = calculateStudentPaymentSummary(updated);
+          updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
+          syncedIncome = syncStudentIncomeEntries(syncedIncome, updated);
+          return updated;
+        });
         return {
           ...prev,
-          students: prev.students.map((st) => {
-            if (st.id !== payload.id) return st;
-            const resolvedCertNo =
-              payload.courseStatus === 'Completed'
-                ? payload.certificateNo || st.certificateNo || autoNo
-                : payload.certificateNo || st.certificateNo;
-            issuedCertNo = resolvedCertNo;
-            const updated: Student = {
-              ...st,
-              name: payload.name,
-              phone: payload.phone,
-              email: payload.email,
-              courseId: payload.courseId,
-              admissionDate: payload.admissionDate,
-              monthlyFee: payload.monthlyFee,
-              paidMonths: [...payload.paidMonths].sort(),
-              courseStatus: payload.courseStatus,
-              completionDate:
-                payload.courseStatus === 'Completed'
-                  ? st.completionDate || today
-                  : undefined,
-              mandatoryExamDue:
-                payload.courseStatus === 'Active' ? st.mandatoryExamDue : false,
-              photoDataUrl: payload.photoDataUrl,
-              certificateNo: resolvedCertNo,
-              certificateDuration:
-                payload.certificateDuration ||
-                st.certificateDuration ||
-                course?.duration.toLowerCase(),
-              certificateGrade:
-                payload.certificateGrade ||
-                st.certificateGrade ||
-                getShortGradeFromPoints(st.examPoints),
-              certificateIssuedYear:
-                payload.certificateIssuedYear || st.certificateIssuedYear || currentYear,
-            };
-            const summary = calculateStudentPaymentSummary(updated);
-            updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
-            return updated;
-          }),
+          students: nextStudents,
+          incomeEntries: syncedIncome,
         };
       });
       addToast(
@@ -194,7 +213,7 @@ export default function App() {
         `Updated ${payload.name}`,
         payload.courseStatus === 'Completed' && issuedCertNo
           ? `Certificate saved & issued (${issuedCertNo}).`
-          : 'Student record saved.'
+          : 'Student record & Profit/Loss ledger synced.'
       );
       return;
     }
@@ -212,8 +231,15 @@ export default function App() {
       email: payload.email,
       courseId: payload.courseId,
       admissionDate: payload.admissionDate,
+      studentType: payload.studentType,
+      admissionFee: payload.admissionFee,
+      admissionFeePaid: payload.admissionFeePaid,
+      admissionFeePaidDate: payload.admissionFeePaid
+        ? payload.admissionFeePaidDate || today
+        : undefined,
       monthlyFee: payload.monthlyFee,
       paidMonths: [...payload.paidMonths].sort(),
+      paidMonthDates: payload.paidMonthDates || {},
       approvalStatus: 'Approved',
       courseStatus: payload.courseStatus,
       completionDate: payload.courseStatus === 'Completed' ? today : undefined,
@@ -238,6 +264,7 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       students: [newStudent, ...prev.students],
+      incomeEntries: syncStudentIncomeEntries(prev.incomeEntries, newStudent),
     }));
     addToast(
       'success',
@@ -303,35 +330,42 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       students: prev.students.filter((s) => s.id !== studentId),
+      incomeEntries: removeStudentIncomeEntries(prev.incomeEntries, studentId),
     }));
-    addToast('info', `Deleted ${target?.name || 'Student'}`, 'Removed from Students Details.');
+    addToast('info', `Deleted ${target?.name || 'Student'}`, 'Removed from Students Details & Profit/Loss ledger.');
   };
 
   const handleApproveStudent = (studentId: string) => {
     const target = data.students.find((s) => s.id === studentId);
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) =>
-        st.id === studentId
-          ? {
-              ...st,
-              approvalStatus: 'Approved',
-              courseStatus: 'Active',
-              notifications: [
-                {
-                  id: `not-${Date.now()}`,
-                  title: 'Admission Approved',
-                  message: `Welcome to Jharna Institute of Technology (JIT)! Sign in anytime using ${st.phone}.`,
-                  date: getTodayISO(),
-                  type: 'notice',
-                  read: false,
-                },
-                ...st.notifications,
-              ],
-            }
-          : st
-      ),
-    }));
+    setData((prev) => {
+      let syncedIncome = prev.incomeEntries;
+      const nextStudents = prev.students.map((st) => {
+        if (st.id !== studentId) return st;
+        const approved: Student = {
+          ...st,
+          approvalStatus: 'Approved',
+          courseStatus: 'Active',
+          notifications: [
+            {
+              id: `not-${Date.now()}`,
+              title: 'Admission Approved',
+              message: `Welcome to Jharna Institute of Technology (JIT)! Sign in anytime using ${st.phone}.`,
+              date: getTodayISO(),
+              type: 'notice',
+              read: false,
+            },
+            ...st.notifications,
+          ],
+        };
+        syncedIncome = syncStudentIncomeEntries(syncedIncome, approved);
+        return approved;
+      });
+      return {
+        ...prev,
+        students: nextStudents,
+        incomeEntries: syncedIncome,
+      };
+    });
     addToast(
       'success',
       `Approved ${target?.name || 'Student'}`,
@@ -490,6 +524,115 @@ export default function App() {
     );
   };
 
+  // --- PROFIT & LOSS ACTIONS ---
+  const handleSaveCyberCafeIncome = (payload: {
+    id?: string;
+    monthKey: string;
+    date: string;
+    amount: number;
+    note: string;
+  }) => {
+    const effectiveDate = payload.date || `${payload.monthKey}-01`;
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        incomeEntries: prev.incomeEntries.map((entry) =>
+          entry.id === payload.id
+            ? {
+                ...entry,
+                category: 'Cyber Café',
+                monthKey: payload.monthKey,
+                date: effectiveDate,
+                amount: payload.amount,
+                note: payload.note || undefined,
+                label: `Cyber Café Income (${payload.monthKey})`,
+                isAutoSynced: false,
+              }
+            : entry
+        ),
+      }));
+      addToast('success', 'Cyber Café Income Updated', `Saved ₹${payload.amount.toLocaleString('en-IN')}.`);
+      return;
+    }
+
+    const newId = `cafe-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newEntry: ProfitLossIncomeEntry = {
+      id: newId,
+      sourceKey: newId,
+      category: 'Cyber Café',
+      label: `Cyber Café Income (${payload.monthKey})`,
+      amount: payload.amount,
+      monthKey: payload.monthKey,
+      date: effectiveDate,
+      note: payload.note || undefined,
+      isAutoSynced: false,
+    };
+    setData((prev) => ({
+      ...prev,
+      incomeEntries: [newEntry, ...prev.incomeEntries],
+    }));
+    addToast('success', 'Cyber Café Income Added', `Recorded ₹${payload.amount.toLocaleString('en-IN')} for ${payload.monthKey}.`);
+  };
+
+  const handleDeleteIncomeEntry = (entryId: string) => {
+    setData((prev) => ({
+      ...prev,
+      incomeEntries: prev.incomeEntries.filter((entry) => entry.id !== entryId),
+    }));
+    addToast('info', 'Income Entry Deleted', 'Removed from Profit & Loss ledger.');
+  };
+
+  const handleSaveSpendEntry = (payload: {
+    id?: string;
+    date: string;
+    purpose: string;
+    amount: number;
+    note: string;
+  }) => {
+    const monthKey = payload.date.slice(0, 7);
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        spendEntries: prev.spendEntries.map((entry) =>
+          entry.id === payload.id
+            ? {
+                ...entry,
+                date: payload.date,
+                monthKey,
+                purpose: payload.purpose,
+                amount: payload.amount,
+                note: payload.note || undefined,
+              }
+            : entry
+        ),
+      }));
+      addToast('success', 'Expense Updated', `${payload.purpose} — ₹${payload.amount.toLocaleString('en-IN')}.`);
+      return;
+    }
+
+    const newEntry: SpendEntry = {
+      id: `spend-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: payload.date,
+      monthKey,
+      purpose: payload.purpose,
+      amount: payload.amount,
+      note: payload.note || undefined,
+    };
+    setData((prev) => ({
+      ...prev,
+      spendEntries: [newEntry, ...prev.spendEntries],
+    }));
+    addToast('success', 'Expense Recorded', `${payload.purpose} — ₹${payload.amount.toLocaleString('en-IN')}.`);
+  };
+
+  const handleDeleteSpendEntry = (spendId: string) => {
+    setData((prev) => ({
+      ...prev,
+      spendEntries: prev.spendEntries.filter((entry) => entry.id !== spendId),
+    }));
+    addToast('info', 'Expense Deleted', 'Removed from Profit & Loss ledger.');
+  };
+
   const activeStudent =
     session.role === 'student'
       ? data.students.find((s) => s.id === session.studentId)
@@ -517,6 +660,10 @@ export default function App() {
           onToggleGlobalMandatoryLock={handleToggleGlobalMandatoryLock}
           onToggleStudentMandatoryLock={handleToggleStudentMandatoryLock}
           onUpdateCertificateConfig={handleUpdateCertificateConfig}
+          onSaveCyberCafeIncome={handleSaveCyberCafeIncome}
+          onDeleteIncomeEntry={handleDeleteIncomeEntry}
+          onSaveSpendEntry={handleSaveSpendEntry}
+          onDeleteSpendEntry={handleDeleteSpendEntry}
           onNotify={addToast}
         />
       ) : session.role === 'student' && activeStudent && activeStudent.approvalStatus === 'Approved' ? (

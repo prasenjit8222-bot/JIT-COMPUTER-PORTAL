@@ -15,6 +15,8 @@ export const FULL_DAY_NAMES: Record<DayOfWeek, string> = {
 export type ApprovalStatus = 'Pending' | 'Approved' | 'Rejected';
 export type CourseStatus = 'Active' | 'Inactive' | 'Completed';
 export type FeeStatus = 'Paid' | 'Due';
+export type StudentType = 'Course' | 'Regular';
+export type IncomeCategory = 'Course' | 'Regular' | 'Cyber Café';
 
 export interface Course {
   id: string;
@@ -78,8 +80,13 @@ export interface Student {
   email: string; // Optional — may be empty string
   courseId: string;
   admissionDate: string; // Date of Joining (YYYY-MM-DD)
+  studentType: StudentType; // 'Course' | 'Regular' (routes income to Profit & Loss)
+  admissionFee: number; // Admission / Course Fees in ₹
+  admissionFeePaid: boolean; // Whether Admission / Course fee is paid
+  admissionFeePaidDate?: string; // YYYY-MM-DD
   monthlyFee: number; // Monthly fee amount in ₹
   paidMonths: string[]; // Array of YYYY-MM keys marked Paid
+  paidMonthDates?: Record<string, string>; // Optional paid date per month key
   approvalStatus: ApprovalStatus;
   courseStatus: CourseStatus; // Active | Inactive | Completed
   completionDate?: string; // YYYY-MM-DD
@@ -131,12 +138,37 @@ export interface InstituteContact {
   officeHours: string;
 }
 
+export interface ProfitLossIncomeEntry {
+  id: string;
+  sourceKey: string; // Unique key prevents duplicate auto-sync entries
+  category: IncomeCategory;
+  studentId?: string;
+  studentName?: string;
+  label: string;
+  amount: number;
+  monthKey: string; // YYYY-MM
+  date: string; // YYYY-MM-DD
+  note?: string;
+  isAutoSynced: boolean;
+}
+
+export interface SpendEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM
+  purpose: string; // 100% manual plain text entered by Admin
+  amount: number;
+  note?: string;
+}
+
 export interface AppData {
   courses: Course[];
   students: Student[];
   questions: ExamQuestion[];
   certificateConfig: CertificateConfig;
   instituteContact: InstituteContact;
+  incomeEntries: ProfitLossIncomeEntry[];
+  spendEntries: SpendEntry[];
   globalMandatoryExamLock: boolean;
   globalMandatoryExamLabel: string;
   globalMandatoryExamTriggeredAt?: string;

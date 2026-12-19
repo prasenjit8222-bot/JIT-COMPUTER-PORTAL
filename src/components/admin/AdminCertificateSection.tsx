@@ -98,32 +98,8 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
             </p>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">Template Mode</label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setDraft((prev) => ({ ...prev, templateMode: 'official_jit' }))}
-                className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                  draft.templateMode !== 'custom'
-                    ? 'bg-[#1E3A8A] border-[#1E3A8A] text-white'
-                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                Official JIT Frame
-              </button>
-              <button
-                type="button"
-                onClick={() => setDraft((prev) => ({ ...prev, templateMode: 'custom' }))}
-                className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                  draft.templateMode === 'custom'
-                    ? 'bg-[#1E3A8A] border-[#1E3A8A] text-white'
-                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                Custom Background
-              </button>
-            </div>
+          <div className="px-3 py-2 rounded-lg bg-blue-50 border border-blue-200 text-xs text-[#1E3A8A] font-medium">
+            Clean single-layer Portrait A4 layout with pure white background, royal-blue Celtic frame, zero background text overlap, and crisp PNG/PDF export.
           </div>
 
           <div>
@@ -326,18 +302,21 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
               previewStudent || {
                 id: 'template-placeholder',
                 rollId: 'JIT-2026-101',
-                name: 'Prasenjit Biswas',
+                name: 'Student Name',
                 phone: '+91 8961260151',
                 email: '',
                 courseId: data.courses[0]?.id || '',
                 admissionDate: new Date().toISOString().slice(0, 10),
                 completionDate: new Date().toISOString().slice(0, 10),
+                studentType: 'Course',
+                admissionFee: 0,
+                admissionFeePaid: false,
                 monthlyFee: 0,
                 paidMonths: [],
                 approvalStatus: 'Approved',
                 courseStatus: 'Completed',
                 certificateNo: 'JITCTI 0112',
-                certificateDuration: '24 months',
+                certificateDuration: '12 months',
                 certificateGrade: 'A+',
                 certificateIssuedYear: String(new Date().getFullYear()),
                 scheduledDays: [],

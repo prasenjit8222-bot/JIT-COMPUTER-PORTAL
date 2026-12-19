@@ -1,4 +1,10 @@
-import { AppData, DayOfWeek, Student } from '../types';
+import {
+  AppData,
+  DayOfWeek,
+  ProfitLossIncomeEntry,
+  SpendEntry,
+  Student,
+} from '../types';
 import { INITIAL_APP_DATA } from '../data/seedData';
 
 const STORAGE_KEY = 'jit_institute_portal_prod_v2';
@@ -22,11 +28,18 @@ function normalizeStudent(raw: Student): Student {
     ? Array.from(new Set(raw.paidMonths.filter((m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)))).sort()
     : [];
   const monthlyFee = Number.isFinite(Number(raw.monthlyFee)) ? Math.max(0, Number(raw.monthlyFee)) : 0;
+  const admissionFee = Number.isFinite(Number(raw.admissionFee)) ? Math.max(0, Number(raw.admissionFee)) : 0;
+  const studentType = raw.studentType === 'Regular' ? 'Regular' : 'Course';
   return {
     ...raw,
     email: raw.email || '',
+    studentType,
+    admissionFee,
+    admissionFeePaid: Boolean(raw.admissionFeePaid),
+    admissionFeePaidDate: raw.admissionFeePaidDate,
     monthlyFee,
     paidMonths,
+    paidMonthDates: raw.paidMonthDates && typeof raw.paidMonthDates === 'object' ? raw.paidMonthDates : {},
     courseStatus,
     scheduledDays: Array.isArray(raw.scheduledDays) ? raw.scheduledDays : [],
     attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
@@ -91,11 +104,33 @@ export function loadAppData(): AppData {
         parsed.certificateConfig?.closingLine1 || INITIAL_APP_DATA.certificateConfig.closingLine1,
       closingLine2:
         parsed.certificateConfig?.closingLine2 || INITIAL_APP_DATA.certificateConfig.closingLine2,
-      templateMode: parsed.certificateConfig?.templateMode || 'official_jit',
+      // Always use the clean layered official vector frame so no scanned ghost text appears behind dynamic fields
+      templateMode: 'official_jit' as const,
+      customBackgroundDataUrl: undefined,
     };
+    const normalizedStudents = parsed.students.map(normalizeStudent);
+    const loadedIncome: ProfitLossIncomeEntry[] = Array.isArray(parsed.incomeEntries)
+      ? parsed.incomeEntries
+      : [];
+    const loadedSpend: SpendEntry[] = Array.isArray(parsed.spendEntries)
+      ? parsed.spendEntries
+      : [];
+
+    // Ensure auto-synced entries exist cleanly for any previously paid students (strictly deduplicated by sourceKey)
+    let reconciledIncome = loadedIncome;
+    if (loadedIncome.length === 0) {
+      normalizedStudents.forEach((st) => {
+        if (st.approvalStatus === 'Approved') {
+          reconciledIncome = syncStudentIncomeEntries(reconciledIncome, st);
+        }
+      });
+    }
+
     return {
       ...parsed,
-      students: parsed.students.map(normalizeStudent),
+      students: normalizedStudents,
+      incomeEntries: reconciledIncome,
+      spendEntries: loadedSpend,
       instituteContact: INITIAL_APP_DATA.instituteContact,
       certificateConfig: mergedCertConfig,
       globalMandatoryExamLock: Boolean(parsed.globalMandatoryExamLock),
@@ -410,4 +445,113 @@ export function normalizePhone(val: string): string {
 
 export function normalizePhoneOrEmail(val: string): string {
   return val.trim().toLowerCase().replace(/\s+/g, '');
+}
+
+/**
+ * Strict anti-duplicate auto-sync of a student's ticked Admission & Monthly fees
+ * into the Profit & Loss income ledger under their Student Type ('Course' | 'Regular').
+ * - Uses deterministic unique sourceKey per student + fee type + month/year.
+ * - Automatically removes entries if Admin unticks any paid fee checkbox.
+ * - Never touches other students' entries or manual Cyber Café entries.
+ */
+export function syncStudentIncomeEntries(
+  existingEntries: ProfitLossIncomeEntry[],
+  student: Student
+): ProfitLossIncomeEntry[] {
+  // Keep all entries NOT owned by this student
+  const kept = existingEntries.filter(
+    (entry) => !(entry.isAutoSynced && entry.studentId === student.id)
+  );
+
+  // Only sync Approved students
+  if (student.approvalStatus !== 'Approved') {
+    return kept;
+  }
+
+  const today = getTodayISO();
+  const currentMonthKey = getMonthKey(new Date());
+  const category = student.studentType === 'Regular' ? 'Regular' : 'Course';
+  const generated: ProfitLossIncomeEntry[] = [];
+
+  // 1. Admission / Course Fee (unique per student)
+  const admissionAmount = Math.max(0, Number(student.admissionFee) || 0);
+  if (student.admissionFeePaid && admissionAmount > 0) {
+    const paidDate = student.admissionFeePaidDate || student.admissionDate || today;
+    const monthKey = /^\d{4}-\d{2}/.test(paidDate) ? paidDate.slice(0, 7) : currentMonthKey;
+    const sourceKey = `stu:${student.id}:admission`;
+    generated.push({
+      id: `inc-${sourceKey}`,
+      sourceKey,
+      category,
+      studentId: student.id,
+      studentName: student.name,
+      label: `${category === 'Course' ? 'Course / Admission Fee' : 'Admission Fee'} — ${student.name}`,
+      amount: admissionAmount,
+      monthKey,
+      date: paidDate,
+      note: `Auto-synced from ${student.name} (${student.phone})`,
+      isAutoSynced: true,
+    });
+  }
+
+  // 2. Monthly Fees (unique per student + monthKey)
+  const monthlyAmount = Math.max(0, Number(student.monthlyFee) || 0);
+  const uniquePaidMonths = Array.from(new Set(student.paidMonths || [])).sort();
+  if (monthlyAmount > 0) {
+    uniquePaidMonths.forEach((mKey) => {
+      if (!/^\d{4}-\d{2}$/.test(mKey)) return;
+      const sourceKey = `stu:${student.id}:month:${mKey}`;
+      const recordedDate =
+        student.paidMonthDates?.[mKey] || (mKey === currentMonthKey ? today : `${mKey}-05`);
+      generated.push({
+        id: `inc-${sourceKey}`,
+        sourceKey,
+        category,
+        studentId: student.id,
+        studentName: student.name,
+        label: `Monthly Fee (${formatMonthKey(mKey)}) — ${student.name}`,
+        amount: monthlyAmount,
+        monthKey: mKey,
+        date: recordedDate,
+        note: `Auto-synced from ${student.name} (${student.phone})`,
+        isAutoSynced: true,
+      });
+    });
+  }
+
+  // Merge and guarantee strict sourceKey uniqueness
+  const byKey = new Map<string, ProfitLossIncomeEntry>();
+  [...kept, ...generated].forEach((item) => {
+    const key = item.sourceKey || item.id;
+    byKey.set(key, item);
+  });
+
+  return Array.from(byKey.values()).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+export function removeStudentIncomeEntries(
+  existingEntries: ProfitLossIncomeEntry[],
+  studentId: string
+): ProfitLossIncomeEntry[] {
+  return existingEntries.filter(
+    (entry) => !(entry.isAutoSynced && entry.studentId === studentId)
+  );
+}
+
+export function downloadCsvFile(filename: string, rows: (string | number)[][]): void {
+  const escape = (val: string | number) => {
+    const str = String(val ?? '');
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+  const csvContent = '\uFEFF' + rows.map((r) => r.map(escape).join(',')).join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

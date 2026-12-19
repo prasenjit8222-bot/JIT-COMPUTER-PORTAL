@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   Award,
   BookOpen,
+  TrendingUp,
   LogOut,
   Menu,
   X,
@@ -15,6 +16,7 @@ import { AdminStudentsSection, StudentFormPayload } from './admin/AdminStudentsS
 import { AdminApprovalsSection } from './admin/AdminApprovalsSection';
 import { AdminCoursesExamsSection } from './admin/AdminCoursesExamsSection';
 import { AdminCertificateSection } from './admin/AdminCertificateSection';
+import { AdminProfitLossSection } from './admin/AdminProfitLossSection';
 
 interface AdminPortalProps {
   data: AppData;
@@ -32,10 +34,26 @@ interface AdminPortalProps {
   onToggleGlobalMandatoryLock: (enabled: boolean, label: string) => void;
   onToggleStudentMandatoryLock: (studentId: string, lock: boolean, label?: string) => void;
   onUpdateCertificateConfig: (config: CertificateConfig) => void;
+  onSaveCyberCafeIncome: (payload: {
+    id?: string;
+    monthKey: string;
+    date: string;
+    amount: number;
+    note: string;
+  }) => void;
+  onDeleteIncomeEntry: (entryId: string) => void;
+  onSaveSpendEntry: (payload: {
+    id?: string;
+    date: string;
+    purpose: string;
+    amount: number;
+    note: string;
+  }) => void;
+  onDeleteSpendEntry: (spendId: string) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', title: string, description?: string) => void;
 }
 
-type AdminTab = 'students' | 'approvals' | 'exams' | 'certificates' | 'courses';
+type AdminTab = 'students' | 'approvals' | 'exams' | 'certificates' | 'courses' | 'profit_loss';
 
 export const AdminPortal: React.FC<AdminPortalProps> = (props) => {
   const { data, onLogout } = props;
@@ -78,6 +96,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = (props) => {
       id: 'courses',
       label: 'Courses Catalog',
       icon: <BookOpen className="w-4 h-4" />,
+    },
+    {
+      id: 'profit_loss',
+      label: 'Profit & Loss',
+      icon: <TrendingUp className="w-4 h-4" />,
     },
   ];
 
@@ -295,6 +318,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = (props) => {
               onTriggerMandatoryExamForCourse={props.onTriggerMandatoryExamForCourse}
               onToggleGlobalMandatoryLock={props.onToggleGlobalMandatoryLock}
               onToggleStudentMandatoryLock={props.onToggleStudentMandatoryLock}
+              onNotify={props.onNotify}
+            />
+          )}
+
+          {activeTab === 'profit_loss' && (
+            <AdminProfitLossSection
+              data={data}
+              onSaveCyberCafeIncome={props.onSaveCyberCafeIncome}
+              onDeleteIncomeEntry={props.onDeleteIncomeEntry}
+              onSaveSpendEntry={props.onSaveSpendEntry}
+              onDeleteSpendEntry={props.onDeleteSpendEntry}
               onNotify={props.onNotify}
             />
           )}

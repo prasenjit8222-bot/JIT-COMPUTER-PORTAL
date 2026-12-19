@@ -193,79 +193,69 @@ export async function exportOfficialCertificate(
   const W = canvas.width;
   const H = canvas.height;
 
-  // Pure white A4 base
+  // Pure white A4 base — single clean layer with zero ghost background text
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, H);
 
-  // If Admin uploaded a custom full background image and chose 'custom' mode
-  if (config.templateMode === 'custom' && config.customBackgroundDataUrl) {
-    try {
-      const bg = await loadImage(config.customBackgroundDataUrl);
-      ctx.drawImage(bg, 0, 0, W, H);
-    } catch {
-      // fall through to classic royal blue frame
-    }
-  } else {
-    // Classic Royal-Blue Gradient Double-Line Outer Frame
-    const outerGrad = ctx.createLinearGradient(0, 0, W, H);
-    outerGrad.addColorStop(0, '#1D4ED8');
-    outerGrad.addColorStop(0.5, '#1E3A8A');
-    outerGrad.addColorStop(1, '#2563EB');
+  // Classic Royal-Blue Gradient Double-Line Outer Frame
+  const outerGrad = ctx.createLinearGradient(0, 0, W, H);
+  outerGrad.addColorStop(0, '#1D4ED8');
+  outerGrad.addColorStop(0.5, '#1E3A8A');
+  outerGrad.addColorStop(1, '#2563EB');
 
-    ctx.fillStyle = outerGrad;
-    // Left vertical bar
-    ctx.fillRect(22, 22, 26, H - 44);
-    // Right vertical bar
-    ctx.fillRect(W - 48, 22, 26, H - 44);
-    // Top horizontal bar
-    ctx.fillRect(22, 22, W - 44, 26);
-    // Bottom horizontal bar
-    ctx.fillRect(22, H - 48, W - 44, 26);
+  ctx.fillStyle = outerGrad;
+  // Left vertical bar
+  ctx.fillRect(22, 22, 26, H - 44);
+  // Right vertical bar
+  ctx.fillRect(W - 48, 22, 26, H - 44);
+  // Top horizontal bar
+  ctx.fillRect(22, 22, W - 44, 26);
+  // Bottom horizontal bar
+  ctx.fillRect(22, H - 48, W - 44, 26);
 
-    // Subtle soft blue outer bevel lines
-    ctx.strokeStyle = '#60A5FA';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(58, 58, W - 116, H - 116);
+  // Subtle soft blue outer bevel lines
+  ctx.strokeStyle = '#60A5FA';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(58, 58, W - 116, H - 116);
 
-    // Crisp inner hairline border
-    ctx.strokeStyle = '#1E3A8A';
-    ctx.lineWidth = 2.5;
-    ctx.strokeRect(70, 70, W - 140, H - 140);
+  // Crisp inner hairline border
+  ctx.strokeStyle = '#1E3A8A';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(70, 70, W - 140, H - 140);
 
-    // Subtle light blue corner glow wash along edges
-    ctx.strokeStyle = 'rgba(59, 130, 246, 0.18)';
-    ctx.lineWidth = 10;
-    ctx.strokeRect(52, 52, W - 104, H - 104);
+  // Subtle light blue corner glow wash along edges
+  ctx.strokeStyle = 'rgba(59, 130, 246, 0.18)';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(52, 52, W - 104, H - 104);
 
-    // Draw 4 Ornate Blue-and-White Celtic Corner Motifs
-    const cornerSize = 230;
-    // Top-Left
-    ctx.save();
-    ctx.translate(16, 16);
-    drawCelticCornerCanvas(ctx, cornerSize);
-    ctx.restore();
+  // Draw 4 Ornate Blue-and-White Celtic Corner Motifs
+  const cornerSize = 230;
+  // Top-Left
+  ctx.save();
+  ctx.translate(16, 16);
+  drawCelticCornerCanvas(ctx, cornerSize);
+  ctx.restore();
 
-    // Top-Right
-    ctx.save();
-    ctx.translate(W - 16, 16);
-    ctx.scale(-1, 1);
-    drawCelticCornerCanvas(ctx, cornerSize);
-    ctx.restore();
+  // Top-Right
+  ctx.save();
+  ctx.translate(W - 16, 16);
+  ctx.scale(-1, 1);
+  drawCelticCornerCanvas(ctx, cornerSize);
+  ctx.restore();
 
-    // Bottom-Left
-    ctx.save();
-    ctx.translate(16, H - 16);
-    ctx.scale(1, -1);
-    drawCelticCornerCanvas(ctx, cornerSize);
-    ctx.restore();
+  // Bottom-Left
+  ctx.save();
+  ctx.translate(16, H - 16);
+  ctx.scale(1, -1);
+  drawCelticCornerCanvas(ctx, cornerSize);
+  ctx.restore();
 
-    // Bottom-Right
-    ctx.save();
-    ctx.translate(W - 16, H - 16);
-    ctx.scale(-1, -1);
-    drawCelticCornerCanvas(ctx, cornerSize);
-    ctx.restore();
-  }
+  // Bottom-Right
+  ctx.save();
+  ctx.translate(W - 16, H - 16);
+  ctx.scale(-1, -1);
+  drawCelticCornerCanvas(ctx, cornerSize);
+  ctx.restore();
 
   // ----- HEADER: LEFT LOGO + RIGHT BOLD ROYAL-BLUE INSTITUTE NAME -----
   const headerTop = 185;
@@ -812,28 +802,16 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
         className="print-only-area relative w-full max-w-[680px] mx-auto aspect-[210/297] bg-white shadow-lg border border-slate-200 overflow-hidden select-none"
         style={{ containerType: 'inline-size' }}
       >
-        {/* Custom uploaded full background OR classic Royal Blue double-frame + Celtic corners */}
-        {config.templateMode === 'custom' && config.customBackgroundDataUrl ? (
-          <img
-            src={config.customBackgroundDataUrl}
-            alt="Certificate Background"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover"
-          />
-        ) : (
-          <>
-            {/* Royal-blue outer frame bars */}
-            <div className="absolute inset-[1.3%] border-[10px] sm:border-[12px] border-[#1E3A8A] pointer-events-none" />
-            <div className="absolute inset-[3.4%] border-[2px] border-[#60A5FA] pointer-events-none" />
-            <div className="absolute inset-[4.2%] border-[1.5px] border-[#1E3A8A] pointer-events-none" />
+        {/* Pure white single-layer Royal Blue double-frame + Celtic corners (zero ghost background text) */}
+        <div className="absolute inset-[1.3%] border-[10px] sm:border-[12px] border-[#1E3A8A] pointer-events-none" />
+        <div className="absolute inset-[3.4%] border-[2px] border-[#60A5FA] pointer-events-none" />
+        <div className="absolute inset-[4.2%] border-[1.5px] border-[#1E3A8A] pointer-events-none" />
 
-            {/* Four Ornate Blue-and-White Celtic Corners */}
-            <CelticCornerSvg className="absolute top-[0.9%] left-[0.9%]" />
-            <CelticCornerSvg className="absolute top-[0.9%] right-[0.9%] -scale-x-100" />
-            <CelticCornerSvg className="absolute bottom-[0.9%] left-[0.9%] -scale-y-100" />
-            <CelticCornerSvg className="absolute bottom-[0.9%] right-[0.9%] -scale-x-100 -scale-y-100" />
-          </>
-        )}
+        {/* Four Ornate Blue-and-White Celtic Corners */}
+        <CelticCornerSvg className="absolute top-[0.9%] left-[0.9%]" />
+        <CelticCornerSvg className="absolute top-[0.9%] right-[0.9%] -scale-x-100" />
+        <CelticCornerSvg className="absolute bottom-[0.9%] left-[0.9%] -scale-y-100" />
+        <CelticCornerSvg className="absolute bottom-[0.9%] right-[0.9%] -scale-x-100 -scale-y-100" />
 
         {/* Inner Certificate Content Layer (scaled proportionally to A4 width via cqi) */}
         <div className="relative z-10 h-full w-full flex flex-col px-[8%] pt-[8.2%] pb-[7%] justify-between">
@@ -902,17 +880,17 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
             </div>
           </div>
 
-          {/* 3. SCRIPT TITLE: "Certificate" + "OF COURSE COMPLETION" */}
-          <div className="text-center -mt-[3%] mb-[1%]">
+          {/* 3. SCRIPT TITLE: "Certificate" + "OF COURSE COMPLETION" (clean non-overlapping vertical spacing) */}
+          <div className="text-center my-[1%]">
             <p
-              className="font-cert-script text-[#2A7FC1] leading-[0.88]"
-              style={{ fontSize: '11.4cqi' }}
+              className="font-cert-script text-[#2A7FC1] leading-[1.05]"
+              style={{ fontSize: '10.6cqi' }}
             >
               Certificate
             </p>
             <p
-              className="font-display font-bold text-[#1D5CA8] tracking-[0.22em] uppercase mt-[0.8%]"
-              style={{ fontSize: '1.95cqi' }}
+              className="font-display font-bold text-[#1D5CA8] tracking-[0.22em] uppercase mt-[0.6%]"
+              style={{ fontSize: '1.85cqi' }}
             >
               OF COURSE COMPLETION
             </p>

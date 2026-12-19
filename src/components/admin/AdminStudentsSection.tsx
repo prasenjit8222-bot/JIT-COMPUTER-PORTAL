@@ -16,7 +16,7 @@ import {
   Download,
   User,
 } from 'lucide-react';
-import { AppData, CourseStatus, Student } from '../../types';
+import { AppData, CourseStatus, Student, StudentType } from '../../types';
 import {
   calculateStudentPaymentSummary,
   formatINR,
@@ -36,8 +36,13 @@ export interface StudentFormPayload {
   email: string;
   courseId: string;
   admissionDate: string;
+  studentType: StudentType;
+  admissionFee: number;
+  admissionFeePaid: boolean;
+  admissionFeePaidDate?: string;
   monthlyFee: number;
   paidMonths: string[];
+  paidMonthDates?: Record<string, string>;
   courseStatus: CourseStatus;
   photoDataUrl?: string;
   certificateNo?: string;
@@ -78,8 +83,13 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   const [email, setEmail] = useState('');
   const [courseId, setCourseId] = useState(data.courses[0]?.id || '');
   const [joiningDate, setJoiningDate] = useState(getTodayISO());
+  const [studentType, setStudentType] = useState<StudentType>('Course');
+  const [admissionFee, setAdmissionFee] = useState('');
+  const [admissionFeePaid, setAdmissionFeePaid] = useState(false);
+  const [admissionFeePaidDate, setAdmissionFeePaidDate] = useState<string | undefined>(undefined);
   const [monthlyFee, setMonthlyFee] = useState('0');
   const [paidMonths, setPaidMonths] = useState<string[]>([]);
+  const [paidMonthDates, setPaidMonthDates] = useState<Record<string, string>>({});
   const [extraFutureMonths, setExtraFutureMonths] = useState(0);
   const [status, setStatus] = useState<CourseStatus>('Active');
 
@@ -158,8 +168,13 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     setEmail('');
     setCourseId(firstCourse?.id || '');
     setJoiningDate(getTodayISO());
+    setStudentType('Course');
+    setAdmissionFee('');
+    setAdmissionFeePaid(false);
+    setAdmissionFeePaidDate(undefined);
     setMonthlyFee('');
     setPaidMonths([]);
+    setPaidMonthDates({});
     setExtraFutureMonths(0);
     setStatus('Active');
     setPhotoDataUrl(undefined);
@@ -178,8 +193,13 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     setEmail(student.email || '');
     setCourseId(student.courseId || data.courses[0]?.id || '');
     setJoiningDate(student.admissionDate || getTodayISO());
+    setStudentType(student.studentType === 'Regular' ? 'Regular' : 'Course');
+    setAdmissionFee(student.admissionFee ? String(student.admissionFee) : '');
+    setAdmissionFeePaid(Boolean(student.admissionFeePaid));
+    setAdmissionFeePaidDate(student.admissionFeePaidDate);
     setMonthlyFee(student.monthlyFee ? String(student.monthlyFee) : '');
     setPaidMonths(Array.isArray(student.paidMonths) ? [...student.paidMonths] : []);
+    setPaidMonthDates(student.paidMonthDates ? { ...student.paidMonthDates } : {});
     setExtraFutureMonths(0);
     setStatus(student.courseStatus);
     setPhotoDataUrl(student.photoDataUrl);
@@ -273,9 +293,19 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   };
 
   const togglePaidMonth = (key: string) => {
-    setPaidMonths((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key].sort()
-    );
+    setPaidMonths((prev) => {
+      const exists = prev.includes(key);
+      if (exists) {
+        setPaidMonthDates((d) => {
+          const next = { ...d };
+          delete next[key];
+          return next;
+        });
+        return prev.filter((k) => k !== key);
+      }
+      setPaidMonthDates((d) => ({ ...d, [key]: d[key] || getTodayISO() }));
+      return [...prev, key].sort();
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -283,6 +313,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     const cleanedName = fullName.trim();
     const cleanedPhone = normalizePhone(contactPhone);
     const cleanedEmail = email.trim().toLowerCase();
+    const numericAdmissionFee = Math.max(0, Number(admissionFee) || 0);
     const numericFee = Math.max(0, Number(monthlyFee) || 0);
 
     if (!cleanedName || cleanedPhone.length < 10 || !courseId || !joiningDate) {
@@ -325,8 +356,13 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       email: cleanedEmail,
       courseId,
       admissionDate: joiningDate,
+      studentType,
+      admissionFee: numericAdmissionFee,
+      admissionFeePaid,
+      admissionFeePaidDate: admissionFeePaid ? admissionFeePaidDate || joiningDate || getTodayISO() : undefined,
       monthlyFee: numericFee,
       paidMonths,
+      paidMonthDates,
       courseStatus: status,
       photoDataUrl,
       certificateNo: resolvedCertNo,
@@ -470,7 +506,18 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                   <div key={st.id} className="p-4 sm:p-5 space-y-3">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="font-display font-bold text-[#0F172A]">{st.name}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-display font-bold text-[#0F172A]">{st.name}</p>
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide border ${
+                              st.studentType === 'Regular'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : 'bg-blue-50 text-[#1E3A8A] border-blue-200'
+                            }`}
+                          >
+                            {st.studentType || 'Course'}
+                          </span>
+                        </div>
                         <p className="font-mono-num text-xs text-slate-500 mt-0.5">
                           {st.phone} · Joined {formatReadableDate(st.admissionDate)}
                         </p>
@@ -596,7 +643,18 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                     return (
                       <tr key={st.id} className="hover:bg-slate-50/70">
                         <td className="py-3.5 px-5">
-                          <p className="font-semibold text-[#0F172A]">{st.name}</p>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold text-[#0F172A]">{st.name}</p>
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                                st.studentType === 'Regular'
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  : 'bg-blue-50 text-[#1E3A8A] border-blue-200'
+                              }`}
+                            >
+                              {st.studentType || 'Course'}
+                            </span>
+                          </div>
                           {st.email && (
                             <p className="text-xs text-slate-500 truncate max-w-[180px]">
                               {st.email}
@@ -782,26 +840,49 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                 </div>
               </div>
 
-              {/* 4. Course Name */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  4. Course Name <span className="text-red-600">*</span>
-                </label>
-                <select
-                  value={courseId}
-                  onChange={(e) => setCourseId(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                >
-                  {data.courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.code} — {c.name} ({c.duration})
-                    </option>
-                  ))}
-                </select>
+              {/* 4. Student Type (Course | Regular) & Course Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+                <div className="sm:col-span-5">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Student Type (P&amp;L Category) <span className="text-red-600">*</span>
+                  </label>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+                    {(['Course', 'Regular'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setStudentType(t)}
+                        className={`py-1.5 px-2 text-xs font-bold rounded-md transition-colors ${
+                          studentType === t
+                            ? 'bg-[#1E3A8A] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="sm:col-span-7">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    4. Course Name <span className="text-red-600">*</span>
+                  </label>
+                  <select
+                    value={courseId}
+                    onChange={(e) => setCourseId(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    {data.courses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name} ({c.duration})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              {/* 5. Date of Joining & 6. Monthly Fees (₹) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* 5. Date of Joining, Admission/Course Fees (₹), Monthly Fees (₹) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     5. Date of Joining <span className="text-red-600">*</span>
@@ -811,7 +892,21 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                     required
                     value={joiningDate}
                     onChange={(e) => setJoiningDate(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Admission / Course Fee (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50}
+                    value={admissionFee}
+                    onChange={(e) => setAdmissionFee(e.target.value)}
+                    placeholder="e.g. 1500"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
                   />
                 </div>
                 <div>
@@ -825,9 +920,33 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                     value={monthlyFee}
                     onChange={(e) => setMonthlyFee(e.target.value)}
                     placeholder="e.g. 500"
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
                   />
                 </div>
+              </div>
+
+              {/* Admission Fee Paid Toggle (Auto-syncs to Profit & Loss) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <label className="flex items-center gap-2.5 cursor-pointer text-xs sm:text-sm font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={admissionFeePaid}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setAdmissionFeePaid(checked);
+                      if (checked && !admissionFeePaidDate) {
+                        setAdmissionFeePaidDate(joiningDate || getTodayISO());
+                      }
+                    }}
+                    className="w-4 h-4 accent-emerald-600 rounded"
+                  />
+                  <span>
+                    {studentType === 'Regular' ? 'Admission Fee Paid' : 'Admission / Course Fee Paid'}
+                  </span>
+                </label>
+                <span className="text-[11px] font-medium text-slate-500">
+                  Auto-syncs to <strong>Profit &amp; Loss → {studentType}</strong>
+                </span>
               </div>
 
               {/* 7. Payment History / Paid Months */}

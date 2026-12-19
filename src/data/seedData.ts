@@ -9,6 +9,8 @@ export const DEFAULT_SCOTLAND_CREST_IMAGE = '/assets/cert/scotland_crest.png';
 export const INITIAL_APP_DATA: AppData = {
   globalMandatoryExamLock: false,
   globalMandatoryExamLabel: '3-Month Mandatory Quarterly Exam',
+  incomeEntries: [],
+  spendEntries: [],
   instituteContact: {
     phone: '+91 8961260151',
     whatsapp: '918961260151',
