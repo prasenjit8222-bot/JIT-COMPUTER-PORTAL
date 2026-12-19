@@ -17,6 +17,12 @@ export type CourseStatus = 'Active' | 'Inactive' | 'Completed';
 export type FeeStatus = 'Paid' | 'Due';
 export type StudentType = 'Course' | 'Regular';
 export type IncomeCategory = 'Course' | 'Regular' | 'Cyber Café';
+export type QuizLanguage = 'en' | 'bn';
+export type QuizCategory =
+  | 'Basic Computer'
+  | 'MS Office'
+  | 'General Knowledge'
+  | 'Googly / Logic';
 
 export interface Course {
   id: string;
@@ -60,6 +66,8 @@ export interface ExamQuestion {
   options: [string, string, string, string];
   correctIndex: number;
   points: number;
+  category?: QuizCategory;
+  explanation?: string;
 }
 
 export interface ExamSubmission {
@@ -70,6 +78,10 @@ export interface ExamSubmission {
   maxScore: number;
   percentage: number;
   isMandatoryQuarterly: boolean;
+  language?: QuizLanguage;
+  totalQuestions?: number;
+  correctCount?: number;
+  source?: 'ai' | 'bank';
 }
 
 export interface Student {
