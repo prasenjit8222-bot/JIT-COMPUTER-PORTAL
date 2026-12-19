@@ -1,0 +1,204 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_:\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptNumber(data, field, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= 0 && data[field] <= maxVal);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptList(data, field, maxLen) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxLen);
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'courseId', 'approvalStatus', 'courseStatus']) &&
+        data.keys().hasOnly([
+          'id', 'rollId', 'name', 'phone', 'email', 'courseId', 'admissionDate',
+          'studentType', 'admissionFee', 'totalCourseFee', 'admissionFeePaid',
+          'admissionFeePaidDate', 'monthlyFee', 'paidMonths', 'trackedMonths',
+          'paidMonthDates', 'paidUpToMonth', 'syncOnlyCurrentMonthToPnL',
+          'approvalStatus', 'courseStatus', 'completionDate', 'scheduledDays',
+          'attendance', 'feeStatus', 'autoReminderEnabled', 'feeHistory',
+          'lastReminderSentAt', 'examPoints', 'examHistory', 'mandatoryExamDue',
+          'mandatoryExamLabel', 'lastQuarterlyExamDate', 'mandatoryExamClearedGlobalAt',
+          'photoDataUrl', 'certificateNo', 'certificateDuration', 'certificateGrade',
+          'certificateIssuedYear', 'notifications'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 20 &&
+        data.courseId is string && data.courseId.size() >= 1 && data.courseId.size() <= 128 &&
+        data.approvalStatus in ['Pending', 'Approved', 'Rejected'] &&
+        data.courseStatus in ['Active', 'Inactive', 'Completed'] &&
+        isOptString(data, 'rollId', 64) &&
+        isOptString(data, 'email', 160) &&
+        isOptString(data, 'admissionDate', 20) &&
+        (!( 'studentType' in data ) || data.studentType in ['Course', 'Regular']) &&
+        isOptNumber(data, 'admissionFee', 10000000) &&
+        isOptNumber(data, 'totalCourseFee', 10000000) &&
+        isOptBool(data, 'admissionFeePaid') &&
+        isOptString(data, 'admissionFeePaidDate', 20) &&
+        isOptNumber(data, 'monthlyFee', 1000000) &&
+        isOptList(data, 'paidMonths', 180) &&
+        isOptList(data, 'trackedMonths', 180) &&
+        (!( 'paidMonthDates' in data ) || data.paidMonthDates is map) &&
+        isOptString(data, 'paidUpToMonth', 10) &&
+        isOptBool(data, 'syncOnlyCurrentMonthToPnL') &&
+        isOptString(data, 'completionDate', 20) &&
+        isOptList(data, 'scheduledDays', 7) &&
+        isOptList(data, 'attendance', 400) &&
+        (!( 'feeStatus' in data ) || data.feeStatus in ['Paid', 'Due']) &&
+        isOptBool(data, 'autoReminderEnabled') &&
+        isOptList(data, 'feeHistory', 200) &&
+        isOptString(data, 'lastReminderSentAt', 40) &&
+        isOptNumber(data, 'examPoints', 1000000) &&
+        isOptList(data, 'examHistory', 200) &&
+        isOptBool(data, 'mandatoryExamDue') &&
+        isOptString(data, 'mandatoryExamLabel', 200) &&
+        isOptString(data, 'lastQuarterlyExamDate', 20) &&
+        isOptString(data, 'mandatoryExamClearedGlobalAt', 64) &&
+        isOptString(data, 'photoDataUrl', 400000) &&
+        isOptString(data, 'certificateNo', 64) &&
+        isOptString(data, 'certificateDuration', 64) &&
+        isOptString(data, 'certificateGrade', 32) &&
+        isOptString(data, 'certificateIssuedYear', 10) &&
+        isOptList(data, 'notifications', 100);
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll(['id', 'code', 'name']) &&
+        data.keys().hasOnly(['id', 'code', 'name', 'duration', 'description', 'syllabus']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 40 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        isOptString(data, 'duration', 64) &&
+        isOptString(data, 'description', 1000) &&
+        isOptList(data, 'syllabus', 40);
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll(['id', 'courseId', 'question', 'options', 'correctIndex', 'points']) &&
+        data.keys().hasOnly(['id', 'courseId', 'question', 'options', 'correctIndex', 'points']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.courseId is string && data.courseId.size() >= 1 && data.courseId.size() <= 128 &&
+        data.question is string && data.question.size() >= 1 && data.question.size() <= 500 &&
+        data.options is list && data.options.size() == 4 && data.options[0] is string &&
+        data.correctIndex is number && data.correctIndex >= 0 && data.correctIndex <= 3 &&
+        data.points is number && data.points >= 0 && data.points <= 100;
+    }
+
+    function isValidIncomeEntry(data) {
+      return data.keys().hasAll(['id', 'category', 'amount', 'monthKey', 'date', 'isAutoSynced']) &&
+        data.keys().hasOnly([
+          'id', 'sourceKey', 'category', 'studentId', 'studentName',
+          'label', 'amount', 'monthKey', 'date', 'note', 'isAutoSynced'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 200 &&
+        data.category in ['Course', 'Regular', 'Cyber Café'] &&
+        data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
+        data.monthKey is string && data.monthKey.size() <= 10 &&
+        data.date is string && data.date.size() <= 20 &&
+        data.isAutoSynced is bool &&
+        isOptString(data, 'sourceKey', 200) &&
+        isOptString(data, 'studentId', 128) &&
+        isOptString(data, 'studentName', 120) &&
+        isOptString(data, 'label', 250) &&
+        isOptString(data, 'note', 400);
+    }
+
+    function isValidSpendEntry(data) {
+      return data.keys().hasAll(['id', 'date', 'monthKey', 'purpose', 'amount']) &&
+        data.keys().hasOnly(['id', 'date', 'monthKey', 'purpose', 'amount', 'note']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.date is string && data.date.size() <= 20 &&
+        data.monthKey is string && data.monthKey.size() <= 10 &&
+        data.purpose is string && data.purpose.size() >= 1 && data.purpose.size() <= 250 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
+        isOptString(data, 'note', 400);
+    }
+
+    function isValidInstituteSettings(data) {
+      return data.keys().hasAll(['certificateConfig', 'globalMandatoryExamLock', 'globalMandatoryExamLabel']) &&
+        data.keys().hasOnly([
+          'certificateConfig', 'globalMandatoryExamLock',
+          'globalMandatoryExamLabel', 'globalMandatoryExamTriggeredAt'
+        ]) &&
+        data.certificateConfig is map &&
+        data.globalMandatoryExamLock is bool &&
+        data.globalMandatoryExamLabel is string && data.globalMandatoryExamLabel.size() <= 200 &&
+        isOptString(data, 'globalMandatoryExamTriggeredAt', 64);
+    }
+
+    // Connection probe used by the client SDK on startup
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // NOTE: This portal uses passwordless phone-number-only Student Login and a
+    // client-side Admin ID gate (no Firebase Auth session). Strict schema, key,
+    // and size validation guards every write against shadow or oversized payloads.
+    match /students/{studentId} {
+      allow get: if isValidId(studentId);
+      allow list: if true;
+      allow create, update: if isValidId(studentId) && isValidStudent(incoming());
+      allow delete: if isValidId(studentId);
+    }
+
+    match /courses/{courseId} {
+      allow get: if isValidId(courseId);
+      allow list: if true;
+      allow create, update: if isValidId(courseId) && isValidCourse(incoming());
+      allow delete: if isValidId(courseId);
+    }
+
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId);
+      allow list: if true;
+      allow create, update: if isValidId(questionId) && isValidQuestion(incoming());
+      allow delete: if isValidId(questionId);
+    }
+
+    match /incomeEntries/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if true;
+      allow create, update: if isValidId(entryId) && isValidIncomeEntry(incoming());
+      allow delete: if isValidId(entryId);
+    }
+
+    match /spendEntries/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if true;
+      allow create, update: if isValidId(entryId) && isValidSpendEntry(incoming());
+      allow delete: if isValidId(entryId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && settingId == 'institute' && isValidInstituteSettings(incoming());
+      allow delete: if false;
+    }
+  }
+}

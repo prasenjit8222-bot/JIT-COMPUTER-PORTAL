@@ -89,6 +89,8 @@ export interface Student {
   paidMonths: string[]; // Array of YYYY-MM keys marked Paid
   trackedMonths?: string[]; // Manually managed month chips (YYYY-MM) for Regular students
   paidMonthDates?: Record<string, string>; // Optional paid date per month key
+  paidUpToMonth?: string; // YYYY-MM — auto-marks joining month through this month as PAID (Regular students)
+  syncOnlyCurrentMonthToPnL?: boolean; // Defaults to true — avoids flooding P&L with old historical months
   approvalStatus: ApprovalStatus;
   courseStatus: CourseStatus; // Active | Inactive | Completed
   completionDate?: string; // YYYY-MM-DD

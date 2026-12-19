@@ -20,15 +20,16 @@ import { AppData, CourseStatus, FeePayment, Student, StudentType } from '../../t
 import {
   calculateCourseFeeSummary,
   calculateStudentPaymentSummary,
+  canonicalPhone,
   formatINR,
   formatMonthKey,
   formatReadableDate,
   generateNextCertificateNo,
+  getAdmissionMonthKey,
   getMonthKey,
   getMonthSequence,
   getShortGradeFromPoints,
   getTodayISO,
-  normalizePhone,
 } from '../../utils/helpers';
 import { CertificateRenderer, exportOfficialCertificate } from '../CertificateRenderer';
 
@@ -48,6 +49,8 @@ export interface StudentFormPayload {
   paidMonths: string[];
   trackedMonths: string[];
   paidMonthDates?: Record<string, string>;
+  paidUpToMonth?: string;
+  syncOnlyCurrentMonthToPnL?: boolean;
   feeHistory: FeePayment[];
   courseStatus: CourseStatus;
   photoDataUrl?: string;
@@ -62,6 +65,7 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 const PICKER_YEARS = ['2024', '2025', '2026', '2027'];
+const PAID_UP_TO_YEARS = ['2020', '2021', '2022', '2023', '2024', '2025', '2026', '2027'];
 
 interface AdminStudentsSectionProps {
   data: AppData;
@@ -112,6 +116,9 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       ? String(new Date().getFullYear())
       : '2026'
   );
+  const [paidUpToMonthVal, setPaidUpToMonthVal] = useState<string>('');
+  const [paidUpToYearVal, setPaidUpToYearVal] = useState<string>('');
+  const [syncOnlyCurrentMonthToPnL, setSyncOnlyCurrentMonthToPnL] = useState<boolean>(true);
 
   // Course Student 100% Manual Fee & Payment History State
   const [totalCourseFee, setTotalCourseFee] = useState('');
@@ -156,14 +163,14 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const qDigits = normalizePhone(q);
+    const qDigits = canonicalPhone(q);
     return approvedStudents.filter((s) => {
       if (statusFilter !== 'all' && s.courseStatus !== statusFilter) return false;
       if (!q) return true;
       const c = data.courses.find((item) => item.id === s.courseId);
       return (
         s.name.toLowerCase().includes(q) ||
-        (qDigits.length > 0 && normalizePhone(s.phone).includes(qDigits)) ||
+        (qDigits.length > 0 && canonicalPhone(s.phone).includes(qDigits)) ||
         s.phone.includes(q) ||
         (c?.name.toLowerCase().includes(q) ?? false) ||
         (c?.code.toLowerCase().includes(q) ?? false)
@@ -184,18 +191,33 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       }));
   }, [trackedMonths, paidMonths]);
 
+  const selectedPaidUpToKey =
+    paidUpToYearVal && paidUpToMonthVal ? `${paidUpToYearVal}-${paidUpToMonthVal}` : undefined;
+
   const formDuePreview = useMemo(() => {
     const nowKey = getMonthKey(new Date());
+    const admissionKey = getAdmissionMonthKey(joiningDate);
     const paidSet = new Set(paidMonths);
-    const dueMonths = formMonths.filter((m) => m.key <= nowKey && !paidSet.has(m.key));
+    const allSeq = getMonthSequence(
+      joiningDate,
+      [...trackedMonths, ...paidMonths, ...(selectedPaidUpToKey ? [selectedPaidUpToKey] : [])],
+      0
+    );
+    const isPaid = (key: string) =>
+      paidSet.has(key) ||
+      Boolean(selectedPaidUpToKey && key >= admissionKey && key <= selectedPaidUpToKey);
+
+    const paidList = allSeq.filter((m) => isPaid(m.key));
+    const dueMonths = allSeq.filter((m) => m.key <= nowKey && !isPaid(m.key));
     const feeVal = Math.max(0, Number(monthlyFee) || 0);
     return {
-      paidCount: paidMonths.length,
+      paidCount: paidList.length,
       dueCount: dueMonths.length,
       dueLabels: dueMonths.map((m) => m.label),
       dueAmount: dueMonths.length * feeVal,
+      paidUpToLabel: selectedPaidUpToKey ? formatMonthKey(selectedPaidUpToKey) : undefined,
     };
-  }, [formMonths, paidMonths, monthlyFee]);
+  }, [joiningDate, trackedMonths, paidMonths, selectedPaidUpToKey, monthlyFee]);
 
   const courseFeePreview = useMemo(() => {
     const total = Math.max(0, Number(totalCourseFee) || 0);
@@ -227,6 +249,9 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
         ? String(new Date().getFullYear())
         : '2026'
     );
+    setPaidUpToMonthVal('');
+    setPaidUpToYearVal('');
+    setSyncOnlyCurrentMonthToPnL(true);
     // Course fee defaults
     setTotalCourseFee('');
     setCoursePayments([]);
@@ -274,6 +299,15 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
         ? String(new Date().getFullYear())
         : '2026'
     );
+    if (student.paidUpToMonth && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)) {
+      const [y, m] = student.paidUpToMonth.split('-');
+      setPaidUpToYearVal(y);
+      setPaidUpToMonthVal(m);
+    } else {
+      setPaidUpToYearVal('');
+      setPaidUpToMonthVal('');
+    }
+    setSyncOnlyCurrentMonthToPnL(student.syncOnlyCurrentMonthToPnL !== false);
 
     // Course fee state
     const resolvedTotal = Number(student.totalCourseFee ?? student.admissionFee) || 0;
@@ -442,7 +476,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedName = fullName.trim();
-    const cleanedPhone = normalizePhone(contactPhone);
+    const cleanedPhone = canonicalPhone(contactPhone);
     const cleanedEmail = email.trim().toLowerCase();
     const numericTotalCourseFee = Math.max(0, Number(totalCourseFee) || 0);
     const numericFee = Math.max(0, Number(monthlyFee) || 0);
@@ -463,7 +497,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
 
     // Prevent duplicate phone numbers on different students
     const duplicate = data.students.find(
-      (s) => s.id !== editingId && normalizePhone(s.phone) === cleanedPhone
+      (s) => s.id !== editingId && canonicalPhone(s.phone) === cleanedPhone
     );
     if (duplicate) {
       onNotify(
@@ -502,6 +536,10 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
           ? Array.from(new Set([...trackedMonths, ...paidMonths])).sort()
           : [],
       paidMonthDates: studentType === 'Regular' ? paidMonthDates : {},
+      paidUpToMonth:
+        studentType === 'Regular' && selectedPaidUpToKey ? selectedPaidUpToKey : undefined,
+      syncOnlyCurrentMonthToPnL:
+        studentType === 'Regular' ? syncOnlyCurrentMonthToPnL : true,
       feeHistory: studentType === 'Course' ? coursePayments : [],
       courseStatus: status,
       photoDataUrl,
@@ -717,17 +755,38 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                               )}
                             </span>
                             <span className="block mt-0.5">
-                              <span className="text-emerald-700 font-semibold">
-                                {summary.paidMonthLabels.length} Paid
-                              </span>
-                              {' · '}
-                              <span
-                                className={`font-semibold ${
-                                  summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'
-                                }`}
-                              >
-                                {summary.dueCount} Due
-                              </span>
+                              {summary.paidUpToLabel ? (
+                                <>
+                                  <span className="text-emerald-700 font-semibold">
+                                    Paid up to: {summary.paidUpToLabel}
+                                  </span>
+                                  {' · '}
+                                  <span
+                                    className={`font-semibold ${
+                                      summary.dueCount > 0 ? 'text-red-700' : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {summary.dueCount} Due
+                                    {summary.dueCount > 0
+                                      ? ` (${summary.dueMonthLabels.slice(0, 2).join(', ')})`
+                                      : ''}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="text-emerald-700 font-semibold">
+                                    {summary.paidMonthLabels.length} Paid
+                                  </span>
+                                  {' · '}
+                                  <span
+                                    className={`font-semibold ${
+                                      summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {summary.dueCount} Due
+                                  </span>
+                                </>
+                              )}
                             </span>
                           </>
                         )}
@@ -888,23 +947,48 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                               </span>
                             </td>
                             <td className="py-3.5 px-4">
-                              <div className="text-xs font-semibold">
-                                <span className="text-emerald-700">
-                                  {summary.paidMonthLabels.length} Paid
-                                </span>
-                                <span className="text-slate-300 mx-1.5">·</span>
-                                <span
-                                  className={
-                                    summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'
-                                  }
-                                >
-                                  {summary.dueCount} Due
-                                </span>
-                              </div>
-                              {summary.dueCount > 0 && (
-                                <p className="text-[11px] text-red-600 truncate max-w-[160px]">
-                                  {summary.dueMonthLabels.join(', ')}
-                                </p>
+                              {summary.paidUpToLabel ? (
+                                <>
+                                  <div className="text-xs font-semibold">
+                                    <span className="text-emerald-700">
+                                      Paid up to: {summary.paidUpToLabel}
+                                    </span>
+                                    <span className="text-slate-300 mx-1.5">·</span>
+                                    <span
+                                      className={
+                                        summary.dueCount > 0 ? 'text-red-700' : 'text-emerald-700'
+                                      }
+                                    >
+                                      {summary.dueCount} Due
+                                    </span>
+                                  </div>
+                                  {summary.dueCount > 0 && (
+                                    <p className="text-[11px] text-red-600 truncate max-w-[190px]">
+                                      {summary.dueMonthLabels.join(', ')}
+                                    </p>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <div className="text-xs font-semibold">
+                                    <span className="text-emerald-700">
+                                      {summary.paidMonthLabels.length} Paid
+                                    </span>
+                                    <span className="text-slate-300 mx-1.5">·</span>
+                                    <span
+                                      className={
+                                        summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'
+                                      }
+                                    >
+                                      {summary.dueCount} Due
+                                    </span>
+                                  </div>
+                                  {summary.dueCount > 0 && (
+                                    <p className="text-[11px] text-red-600 truncate max-w-[160px]">
+                                      {summary.dueMonthLabels.join(', ')}
+                                    </p>
+                                  )}
+                                </>
                               )}
                             </td>
                           </>
@@ -1166,11 +1250,91 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                     </span>
                   </div>
 
+                  {/* Fees Paid Up To (Last Paid Month) — Auto-Marks All Prior Months as Paid */}
+                  <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-emerald-950">
+                        Fees Paid Up To (Last Paid Month)
+                      </label>
+                      {selectedPaidUpToKey && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaidUpToMonthVal('');
+                            setPaidUpToYearVal('');
+                          }}
+                          className="text-[11px] font-semibold text-red-600 hover:underline"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        aria-label="Fees paid up to month"
+                        value={paidUpToMonthVal}
+                        onChange={(e) => {
+                          const nextM = e.target.value;
+                          setPaidUpToMonthVal(nextM);
+                          if (nextM && !paidUpToYearVal) {
+                            setPaidUpToYearVal(String(new Date().getFullYear()));
+                          }
+                        }}
+                        className="px-3 py-2 text-xs font-semibold border border-emerald-300 rounded-lg bg-white text-slate-800"
+                      >
+                        <option value="">-- Select Month --</option>
+                        {MONTH_NAMES.map((name, idx) => (
+                          <option key={name} value={String(idx + 1).padStart(2, '0')}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Fees paid up to year"
+                        value={paidUpToYearVal}
+                        onChange={(e) => setPaidUpToYearVal(e.target.value)}
+                        className="px-3 py-2 text-xs font-mono-num font-semibold border border-emerald-300 rounded-lg bg-white text-slate-800"
+                      >
+                        <option value="">-- Year --</option>
+                        {PAID_UP_TO_YEARS.map((yr) => (
+                          <option key={yr} value={yr}>
+                            {yr}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <label className="flex items-start gap-2 cursor-pointer text-[11px] text-emerald-900">
+                      <input
+                        type="checkbox"
+                        checked={syncOnlyCurrentMonthToPnL}
+                        onChange={(e) => setSyncOnlyCurrentMonthToPnL(e.target.checked)}
+                        className="w-3.5 h-3.5 mt-0.5 accent-emerald-700 rounded shrink-0"
+                      />
+                      <span>
+                        <strong>Sync only current/new month to Profit &amp; Loss</strong> (recommended — clears old dues without flooding P&amp;L with historical entries)
+                      </span>
+                    </label>
+                    {selectedPaidUpToKey && (
+                      <p className="text-[11px] font-medium text-emerald-800">
+                        All months from <strong>{formatMonthKey(getAdmissionMonthKey(joiningDate))}</strong> through{' '}
+                        <strong>{formatMonthKey(selectedPaidUpToKey)}</strong> auto-mark as Paid.
+                        {' '}
+                        {formDuePreview.dueCount > 0 ? (
+                          <span className="text-red-700 font-semibold">
+                            {formDuePreview.dueCount} Due ({formDuePreview.dueLabels.join(', ')}).
+                          </span>
+                        ) : (
+                          <span className="font-semibold">0 Due!</span>
+                        )}
+                      </p>
+                    )}
+                  </div>
+
                   {/* Payment History / Paid Months with Manual Month & Year Selector */}
                   <div className="pt-2 border-t border-slate-100 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-slate-700">
-                        7. Payment History / Paid Months
+                        7. Additional / New Paid Months
                       </label>
                       <span className="text-[11px] text-slate-500">
                         Tick to mark Paid · × to remove chip

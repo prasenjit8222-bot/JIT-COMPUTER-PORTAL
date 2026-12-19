@@ -1,0 +1,150 @@
+{
+  "entities": {
+    "Student": {
+      "title": "Student",
+      "description": "Student enrollment, fees, status, exam records, and certificate details.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rollId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "email": { "type": "string", "maxLength": 160 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "admissionDate": { "type": "string", "maxLength": 20 },
+        "studentType": { "type": "string", "enum": ["Course", "Regular"] },
+        "admissionFee": { "type": "number" },
+        "totalCourseFee": { "type": "number" },
+        "admissionFeePaid": { "type": "boolean" },
+        "admissionFeePaidDate": { "type": "string", "maxLength": 20 },
+        "monthlyFee": { "type": "number" },
+        "paidMonths": { "type": "array" },
+        "trackedMonths": { "type": "array" },
+        "paidMonthDates": { "type": "object" },
+        "paidUpToMonth": { "type": "string", "maxLength": 10 },
+        "syncOnlyCurrentMonthToPnL": { "type": "boolean" },
+        "approvalStatus": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "courseStatus": { "type": "string", "enum": ["Active", "Inactive", "Completed"] },
+        "completionDate": { "type": "string", "maxLength": 20 },
+        "scheduledDays": { "type": "array" },
+        "attendance": { "type": "array" },
+        "feeStatus": { "type": "string", "enum": ["Paid", "Due"] },
+        "autoReminderEnabled": { "type": "boolean" },
+        "feeHistory": { "type": "array" },
+        "lastReminderSentAt": { "type": "string", "maxLength": 40 },
+        "examPoints": { "type": "number" },
+        "examHistory": { "type": "array" },
+        "mandatoryExamDue": { "type": "boolean" },
+        "mandatoryExamLabel": { "type": "string", "maxLength": 200 },
+        "lastQuarterlyExamDate": { "type": "string", "maxLength": 20 },
+        "mandatoryExamClearedGlobalAt": { "type": "string", "maxLength": 64 },
+        "photoDataUrl": { "type": "string", "maxLength": 400000 },
+        "certificateNo": { "type": "string", "maxLength": 64 },
+        "certificateDuration": { "type": "string", "maxLength": 64 },
+        "certificateGrade": { "type": "string", "maxLength": 32 },
+        "certificateIssuedYear": { "type": "string", "maxLength": 10 },
+        "notifications": { "type": "array" }
+      },
+      "required": ["id", "name", "phone", "courseId", "approvalStatus", "courseStatus"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Institute course catalog item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "duration": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "syllabus": { "type": "array" }
+      },
+      "required": ["id", "code", "name"]
+    },
+    "ExamQuestion": {
+      "title": "ExamQuestion",
+      "description": "Multiple-choice question for a course exam.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "options": { "type": "array" },
+        "correctIndex": { "type": "number" },
+        "points": { "type": "number" }
+      },
+      "required": ["id", "courseId", "question", "options", "correctIndex", "points"]
+    },
+    "ProfitLossIncomeEntry": {
+      "title": "ProfitLossIncomeEntry",
+      "description": "Income ledger entry for Course, Regular, or Cyber Café.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sourceKey": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["Course", "Regular", "Cyber Café"] },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "label": { "type": "string", "maxLength": 250 },
+        "amount": { "type": "number" },
+        "monthKey": { "type": "string", "maxLength": 10 },
+        "date": { "type": "string", "maxLength": 20 },
+        "note": { "type": "string", "maxLength": 400 },
+        "isAutoSynced": { "type": "boolean" }
+      },
+      "required": ["id", "category", "amount", "monthKey", "date", "isAutoSynced"]
+    },
+    "SpendEntry": {
+      "title": "SpendEntry",
+      "description": "Manual expense entry recorded by Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 20 },
+        "monthKey": { "type": "string", "maxLength": 10 },
+        "purpose": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "amount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["id", "date", "monthKey", "purpose", "amount"]
+    },
+    "InstituteSettings": {
+      "title": "InstituteSettings",
+      "description": "Global certificate template configuration and mandatory exam lock state.",
+      "type": "object",
+      "properties": {
+        "certificateConfig": { "type": "object" },
+        "globalMandatoryExamLock": { "type": "boolean" },
+        "globalMandatoryExamLabel": { "type": "string", "maxLength": 200 },
+        "globalMandatoryExamTriggeredAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["certificateConfig", "globalMandatoryExamLock", "globalMandatoryExamLabel"]
+    }
+  },
+  "firestore": {
+    "/students/{studentId}": {
+      "schema": { "$ref": "Student" },
+      "description": "All student records for cross-device login and Admin management."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "Course" },
+      "description": "Institute course catalog."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "ExamQuestion" },
+      "description": "Course MCQ exam questions."
+    },
+    "/incomeEntries/{entryId}": {
+      "schema": { "$ref": "ProfitLossIncomeEntry" },
+      "description": "Profit & Loss income ledger entries."
+    },
+    "/spendEntries/{entryId}": {
+      "schema": { "$ref": "SpendEntry" },
+      "description": "Profit & Loss manual expense entries."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "InstituteSettings" },
+      "description": "Global institute certificate and exam lock configuration."
+    }
+  }
+}

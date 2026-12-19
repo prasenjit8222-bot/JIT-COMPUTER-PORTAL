@@ -658,6 +658,30 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       </span>
                     </section>
 
+                    {/* Paid Up To Summary Banner (when set by Admin) */}
+                    {paymentSummary.paidUpToLabel && (
+                      <section className="bg-emerald-50/70 border border-emerald-200 rounded-2xl px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
+                          <p className="text-sm font-bold text-[#0F172A]">
+                            Paid up to:{' '}
+                            <span className="text-emerald-800">{paymentSummary.paidUpToLabel}</span>
+                          </p>
+                        </div>
+                        <span
+                          className={`font-mono-num text-xs font-bold px-3 py-1 rounded-full border ${
+                            paymentSummary.dueCount > 0
+                              ? 'bg-red-50 text-red-700 border-red-200'
+                              : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          }`}
+                        >
+                          {paymentSummary.dueCount > 0
+                            ? `${paymentSummary.dueCount} Due (${paymentSummary.dueMonthLabels.join(', ')})`
+                            : '0 Due · Up to Date'}
+                        </span>
+                      </section>
+                    )}
+
                     {/* Paid Months & Unpaid / Due Months */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       {/* Paid Months */}
@@ -679,7 +703,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                             No months marked as paid yet.
                           </p>
                         ) : (
-                          <div className="flex flex-wrap gap-2">
+                          <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto pr-1">
                             {paymentSummary.paidMonthLabels.map((label) => (
                               <span
                                 key={label}

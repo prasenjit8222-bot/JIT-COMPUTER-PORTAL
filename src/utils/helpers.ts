@@ -20,7 +20,7 @@ const LEGACY_DEMO_STUDENT_IDS = new Set([
   'stu-7',
 ]);
 
-function normalizeStudent(raw: Student): Student {
+export function normalizeStudent(raw: Student): Student {
   const courseStatus =
     raw.courseStatus === 'Inactive' || raw.courseStatus === 'Completed'
       ? raw.courseStatus
@@ -59,6 +59,12 @@ function normalizeStudent(raw: Student): Student {
     ];
   }
 
+  const paidUpToMonth =
+    typeof raw.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(raw.paidUpToMonth)
+      ? raw.paidUpToMonth
+      : undefined;
+  const syncOnlyCurrentMonthToPnL = raw.syncOnlyCurrentMonthToPnL !== false;
+
   return {
     ...raw,
     email: raw.email || '',
@@ -71,6 +77,8 @@ function normalizeStudent(raw: Student): Student {
     paidMonths,
     trackedMonths,
     paidMonthDates: raw.paidMonthDates && typeof raw.paidMonthDates === 'object' ? raw.paidMonthDates : {},
+    paidUpToMonth,
+    syncOnlyCurrentMonthToPnL,
     courseStatus,
     scheduledDays: Array.isArray(raw.scheduledDays) ? raw.scheduledDays : [],
     attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
@@ -244,8 +252,8 @@ export function getMonthSequence(
     }
   }
 
-  // Cap unreasonable far-past dates to 36 months back for UI safety
-  const minDate = new Date(now.getFullYear(), now.getMonth() - 35, 1);
+  // Support up to 10 years back (120 months) so legacy joining dates like Jul 2023 never truncate
+  const minDate = new Date(now.getFullYear(), now.getMonth() - 119, 1);
   const minKey = getMonthKey(minDate);
   if (startKey < minKey) startKey = minKey;
 
@@ -260,7 +268,7 @@ export function getMonthSequence(
   const keys = new Set<string>();
   let cursor = startKey;
   let guard = 0;
-  while (cursor <= endKey && guard < 60) {
+  while (cursor <= endKey && guard < 120) {
     keys.add(cursor);
     cursor = getNextMonthKey(cursor);
     guard += 1;
@@ -290,6 +298,8 @@ export interface StudentPaymentSummary {
   dueCount: number;
   totalPaidAmount: number;
   totalDueAmount: number;
+  paidUpToMonth?: string;
+  paidUpToLabel?: string;
 }
 
 export interface CourseFeeSummary {
@@ -297,6 +307,31 @@ export interface CourseFeeSummary {
   totalPaid: number;
   dueBalance: number;
   payments: FeePayment[];
+}
+
+export function getAdmissionMonthKey(admissionDate?: string): string {
+  if (admissionDate) {
+    const parsed = new Date(`${admissionDate}T12:00:00`);
+    if (!Number.isNaN(parsed.getTime())) {
+      return getMonthKey(parsed);
+    }
+  }
+  return getMonthKey(new Date());
+}
+
+export function getMonthsBetween(startKey: string, endKey: string): string[] {
+  if (!/^\d{4}-\d{2}$/.test(startKey) || !/^\d{4}-\d{2}$/.test(endKey) || startKey > endKey) {
+    return [];
+  }
+  const result: string[] = [];
+  let cursor = startKey;
+  let guard = 0;
+  while (cursor <= endKey && guard < 120) {
+    result.push(cursor);
+    cursor = getNextMonthKey(cursor);
+    guard += 1;
+  }
+  return result;
 }
 
 export function calculateCourseFeeSummary(student: Student): CourseFeeSummary {
@@ -324,19 +359,32 @@ export function calculateStudentPaymentSummary(student: Student): StudentPayment
   }
 
   const currentKey = getMonthKey(new Date());
+  const admissionKey = getAdmissionMonthKey(student.admissionDate);
   const paidSet = new Set(Array.isArray(student.paidMonths) ? student.paidMonths : []);
+  const paidUpToMonth =
+    typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
+      ? student.paidUpToMonth
+      : undefined;
+
   const extraKeys = [
     ...Array.from(paidSet),
     ...(Array.isArray(student.trackedMonths) ? student.trackedMonths : []),
+    ...(paidUpToMonth ? [paidUpToMonth] : []),
   ];
   const allMonths = getMonthSequence(student.admissionDate, extraKeys, 0);
 
-  const paidMonthKeys = allMonths.filter((m) => paidSet.has(m.key)).map((m) => m.key);
+  const isMonthPaid = (key: string): boolean => {
+    if (paidSet.has(key)) return true;
+    if (paidUpToMonth && key >= admissionKey && key <= paidUpToMonth) return true;
+    return false;
+  };
+
+  const paidMonthKeys = allMonths.filter((m) => isMonthPaid(m.key)).map((m) => m.key);
   const paidMonthLabels = paidMonthKeys.map(formatMonthKey);
 
   // Due months are unpaid months from Date of Joining (or tracked list) up to and including the current month
   const dueMonthKeys = allMonths
-    .filter((m) => m.key <= currentKey && !paidSet.has(m.key))
+    .filter((m) => m.key <= currentKey && !isMonthPaid(m.key))
     .map((m) => m.key);
   const dueMonthLabels = dueMonthKeys.map(formatMonthKey);
 
@@ -350,6 +398,8 @@ export function calculateStudentPaymentSummary(student: Student): StudentPayment
     dueCount: dueMonthKeys.length,
     totalPaidAmount: paidMonthKeys.length * monthlyFee,
     totalDueAmount: dueMonthKeys.length * monthlyFee,
+    paidUpToMonth,
+    paidUpToLabel: paidUpToMonth ? formatMonthKey(paidUpToMonth) : undefined,
   };
 }
 
@@ -512,6 +562,21 @@ export function normalizePhone(val: string): string {
   return val.replace(/\D/g, '');
 }
 
+/**
+ * Strips spaces, dashes, and leading +91 / 91 country prefix to return the clean 10-digit Indian mobile number
+ * so logins like "9748883530", "+919748883530", and "97488 83530" always match reliably.
+ */
+export function canonicalPhone(val: string): string {
+  const digits = val.replace(/\D/g, '');
+  if (digits.length > 10 && digits.startsWith('91')) {
+    return digits.slice(-10);
+  }
+  if (digits.length > 10) {
+    return digits.slice(-10);
+  }
+  return digits;
+}
+
 export function normalizePhoneOrEmail(val: string): string {
   return val.trim().toLowerCase().replace(/\s+/g, '');
 }
@@ -565,7 +630,25 @@ export function syncStudentIncomeEntries(
     }
 
     // 2. Paid Monthly Fee chips (unique per student + monthKey)
-    const uniquePaidMonths = Array.from(new Set(student.paidMonths || [])).sort();
+    const monthsToSync = new Set<string>(Array.isArray(student.paidMonths) ? student.paidMonths : []);
+    const paidUpToMonth =
+      typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
+        ? student.paidUpToMonth
+        : undefined;
+    const onlyCurrentMonth = student.syncOnlyCurrentMonthToPnL !== false;
+
+    if (paidUpToMonth && monthlyAmount > 0) {
+      if (!onlyCurrentMonth) {
+        // Admin explicitly opted to backfill all historical months into Profit & Loss
+        const admissionKey = getAdmissionMonthKey(student.admissionDate);
+        getMonthsBetween(admissionKey, paidUpToMonth).forEach((mKey) => monthsToSync.add(mKey));
+      } else if (paidUpToMonth >= currentMonthKey) {
+        // Smart sync: do NOT flood P&L with old historical months — only sync current/future month if covered
+        monthsToSync.add(currentMonthKey);
+      }
+    }
+
+    const uniquePaidMonths = Array.from(monthsToSync).sort();
     if (monthlyAmount > 0) {
       uniquePaidMonths.forEach((mKey) => {
         if (!/^\d{4}-\d{2}$/.test(mKey)) return;

@@ -23,14 +23,23 @@ import {
   CheckCircle2,
   Calendar,
   X,
+  Users,
+  AlertCircle,
+  Award,
+  Ban,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
-import { AppData, ProfitLossIncomeEntry, SpendEntry } from '../../types';
+import { AppData, ProfitLossIncomeEntry, SpendEntry, Student } from '../../types';
 import {
+  calculateCourseFeeSummary,
   downloadCsvFile,
   formatINR,
   formatMonthKey,
   formatReadableDate,
+  getAdmissionMonthKey,
   getMonthKey,
+  getMonthsBetween,
   getTodayISO,
 } from '../../utils/helpers';
 
@@ -100,6 +109,10 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
   // Active Ledger Sub-view
   const [ledgerTab, setLedgerTab] = useState<'spend' | 'income' | 'cafe'>('spend');
 
+  // Clickable Student Payment & Status Summary filter
+  type StudentSummaryGroup = 'all' | 'paid' | 'due' | 'completed' | 'inactive';
+  const [selectedStudentGroup, setSelectedStudentGroup] = useState<StudentSummaryGroup | null>(null);
+
   // Available years dynamically computed from data + surrounding years
   const yearOptions = useMemo(() => {
     const set = new Set<string>([
@@ -113,8 +126,11 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
     data.spendEntries.forEach((s) => {
       if (s.date?.length >= 4) set.add(s.date.slice(0, 4));
     });
+    data.students.forEach((st) => {
+      if (st.admissionDate?.length >= 4) set.add(st.admissionDate.slice(0, 4));
+    });
     return Array.from(set).sort().reverse();
-  }, [data.incomeEntries, data.spendEntries]);
+  }, [data.incomeEntries, data.spendEntries, data.students]);
 
   // Period-filtered income & spend
   const periodIncome = useMemo(
@@ -147,6 +163,214 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
     const netProfit = totalIncome - totalSpend;
     return { courseIncome, regularIncome, cafeIncome, totalIncome, totalSpend, netProfit };
   }, [periodIncome, periodSpend]);
+
+  // Period-aware Student Payment & Status Summary (linked to Monthly / Yearly toggle)
+  interface StudentStatusRow {
+    student: Student;
+    bucket: 'paid' | 'due' | 'completed' | 'inactive';
+    feeAmount: number;
+    feeHint: string;
+    statusLabel: string;
+  }
+
+  const studentStatusSummary = useMemo(() => {
+    const periodEndKey = viewMode === 'monthly' ? selectedMonthKey : `${selectedYear}-12`;
+    const periodStartKey = viewMode === 'monthly' ? selectedMonthKey : `${selectedYear}-01`;
+    const periodLabel =
+      viewMode === 'monthly' ? formatMonthKey(selectedMonthKey) : `Year ${selectedYear}`;
+
+    const enrolled = data.students.filter((st) => {
+      if (st.approvalStatus !== 'Approved') return false;
+      if (!st.admissionDate) return true;
+      return getAdmissionMonthKey(st.admissionDate) <= periodEndKey;
+    });
+
+    const isRegularMonthPaid = (st: Student, mKey: string): boolean => {
+      const admKey = getAdmissionMonthKey(st.admissionDate);
+      if (Array.isArray(st.paidMonths) && st.paidMonths.includes(mKey)) return true;
+      if (
+        st.paidUpToMonth &&
+        /^\d{4}-\d{2}$/.test(st.paidUpToMonth) &&
+        mKey >= admKey &&
+        mKey <= st.paidUpToMonth
+      ) {
+        return true;
+      }
+      if (st.admissionFeePaid) {
+        const advDate = st.admissionFeePaidDate || st.admissionDate || '';
+        if (advDate.slice(0, 7) === mKey) return true;
+      }
+      return false;
+    };
+
+    const paid: StudentStatusRow[] = [];
+    const due: StudentStatusRow[] = [];
+    const completed: StudentStatusRow[] = [];
+    const inactive: StudentStatusRow[] = [];
+    const all: StudentStatusRow[] = [];
+
+    enrolled.forEach((st) => {
+      const admKey = getAdmissionMonthKey(st.admissionDate);
+      let row: StudentStatusRow;
+
+      if (st.courseStatus === 'Completed') {
+        const feeAmount =
+          st.studentType === 'Course'
+            ? calculateCourseFeeSummary(st).totalCourseFee
+            : Math.max(0, Number(st.monthlyFee) || 0);
+        row = {
+          student: st,
+          bucket: 'completed',
+          feeAmount,
+          feeHint: st.certificateNo || (st.studentType === 'Regular' ? 'per month' : 'course fee'),
+          statusLabel: 'Completed',
+        };
+        completed.push(row);
+      } else if (st.courseStatus === 'Inactive') {
+        const feeAmount =
+          st.studentType === 'Course'
+            ? calculateCourseFeeSummary(st).totalCourseFee
+            : Math.max(0, Number(st.monthlyFee) || 0);
+        row = {
+          student: st,
+          bucket: 'inactive',
+          feeAmount,
+          feeHint: st.studentType === 'Regular' ? 'per month' : 'course fee',
+          statusLabel: 'Inactive',
+        };
+        inactive.push(row);
+      } else if (st.studentType === 'Course') {
+        const cs = calculateCourseFeeSummary(st);
+        const paidInSelectedMonth = cs.payments.some((p) =>
+          (p.paidDate || '').startsWith(selectedMonthKey)
+        );
+        const fullyCleared = cs.totalCourseFee > 0 && cs.dueBalance <= 0;
+        const paidInPeriod =
+          viewMode === 'monthly'
+            ? fullyCleared || paidInSelectedMonth
+            : fullyCleared;
+
+        if (paidInPeriod) {
+          row = {
+            student: st,
+            bucket: 'paid',
+            feeAmount: fullyCleared ? cs.totalPaid : cs.payments
+              .filter((p) => (p.paidDate || '').startsWith(selectedMonthKey))
+              .reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0),
+            feeHint: fullyCleared ? 'Total paid · Cleared' : `Paid in ${formatMonthKey(selectedMonthKey)}`,
+            statusLabel: fullyCleared ? 'Paid' : 'Paid (Month)',
+          };
+          paid.push(row);
+        } else {
+          row = {
+            student: st,
+            bucket: 'due',
+            feeAmount: Math.max(0, cs.dueBalance),
+            feeHint: cs.totalCourseFee > 0 ? `of ${formatINR(cs.totalCourseFee)} total` : 'Fee pending',
+            statusLabel: 'Due',
+          };
+          due.push(row);
+        }
+      } else {
+        // Active Regular student
+        const monthlyFee = Math.max(0, Number(st.monthlyFee) || 0);
+        if (viewMode === 'monthly') {
+          const isPaid = isRegularMonthPaid(st, selectedMonthKey);
+          row = {
+            student: st,
+            bucket: isPaid ? 'paid' : 'due',
+            feeAmount: monthlyFee,
+            feeHint: st.paidUpToMonth
+              ? `Paid up to ${formatMonthKey(st.paidUpToMonth)}`
+              : 'per month',
+            statusLabel: isPaid ? 'Paid' : 'Due',
+          };
+          if (isPaid) paid.push(row);
+          else due.push(row);
+        } else {
+          const effectiveStart = admKey > periodStartKey ? admKey : periodStartKey;
+          const effectiveEnd =
+            currentMonthKey < periodEndKey ? currentMonthKey : periodEndKey;
+          const elapsedMonths = getMonthsBetween(effectiveStart, effectiveEnd);
+          const unpaidMonths = elapsedMonths.filter((mKey) => !isRegularMonthPaid(st, mKey));
+          const hasAnyPaidInYear =
+            elapsedMonths.length === 0
+              ? (st.paidMonths || []).some((m) => m.startsWith(`${selectedYear}-`))
+              : unpaidMonths.length === 0;
+
+          if (hasAnyPaidInYear) {
+            row = {
+              student: st,
+              bucket: 'paid',
+              feeAmount: monthlyFee,
+              feeHint: st.paidUpToMonth
+                ? `Paid up to ${formatMonthKey(st.paidUpToMonth)}`
+                : `${selectedYear} cleared`,
+              statusLabel: 'Paid',
+            };
+            paid.push(row);
+          } else {
+            row = {
+              student: st,
+              bucket: 'due',
+              feeAmount: unpaidMonths.length * monthlyFee,
+              feeHint: `${unpaidMonths.length} ${unpaidMonths.length === 1 ? 'month' : 'months'} due (${formatINR(monthlyFee)}/mo)`,
+              statusLabel: 'Due',
+            };
+            due.push(row);
+          }
+        }
+      }
+      all.push(row);
+    });
+
+    const sortByName = (list: StudentStatusRow[]) =>
+      list.sort((a, b) => a.student.name.localeCompare(b.student.name));
+
+    return {
+      periodLabel,
+      all: sortByName(all),
+      paid: sortByName(paid),
+      due: sortByName(due),
+      completed: sortByName(completed),
+      inactive: sortByName(inactive),
+    };
+  }, [data.students, viewMode, selectedMonthKey, selectedYear, currentMonthKey]);
+
+  const activeGroupRows = useMemo(() => {
+    if (!selectedStudentGroup) return [];
+    return studentStatusSummary[selectedStudentGroup];
+  }, [selectedStudentGroup, studentStatusSummary]);
+
+  const GROUP_META: Record<
+    StudentSummaryGroup,
+    { title: string; badgeClass: string }
+  > = {
+    all: {
+      title: 'All Enrolled Students',
+      badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
+    },
+    paid: {
+      title: 'Paid Students',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    },
+    due: {
+      title: 'Due / Unpaid Students',
+      badgeClass: 'bg-red-50 text-red-700 border-red-200',
+    },
+    completed: {
+      title: 'Completed Students',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    },
+    inactive: {
+      title: 'Inactive Students',
+      badgeClass: 'bg-slate-100 text-slate-700 border-slate-300',
+    },
+  };
+
+  const toggleStudentGroup = (group: StudentSummaryGroup) => {
+    setSelectedStudentGroup((prev) => (prev === group ? null : group));
+  };
 
   // Recharts Year-long Month-by-Month Data (Income vs. Spend)
   const chartYear = viewMode === 'monthly' ? selectedMonthKey.slice(0, 4) : selectedYear;
@@ -511,6 +735,272 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Student Payment & Status Summary (Linked to Monthly / Yearly Toggle) */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-base font-bold text-[#0F172A]">
+              Student Payment &amp; Status Summary
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Showing status for{' '}
+              <strong className="text-slate-700">{studentStatusSummary.periodLabel}</strong> — click any card to view the student list
+            </p>
+          </div>
+          {selectedStudentGroup && (
+            <button
+              type="button"
+              onClick={() => setSelectedStudentGroup(null)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+              Close List
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          {/* Total Students */}
+          <button
+            type="button"
+            onClick={() => toggleStudentGroup('all')}
+            aria-pressed={selectedStudentGroup === 'all'}
+            className={`text-left rounded-xl p-3.5 border transition-all cursor-pointer ${
+              selectedStudentGroup === 'all'
+                ? 'bg-slate-100 border-[#1E3A8A] ring-2 ring-[#1E3A8A]/20'
+                : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-600">Total Students</span>
+              <Users className="w-4 h-4 text-[#1E3A8A] shrink-0" />
+            </div>
+            <div className="flex items-end justify-between mt-2">
+              <span className="font-mono-num text-2xl font-bold text-[#0F172A]">
+                {studentStatusSummary.all.length}
+              </span>
+              {selectedStudentGroup === 'all' ? (
+                <ChevronUp className="w-4 h-4 text-slate-500" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </div>
+          </button>
+
+          {/* Paid Students */}
+          <button
+            type="button"
+            onClick={() => toggleStudentGroup('paid')}
+            aria-pressed={selectedStudentGroup === 'paid'}
+            className={`text-left rounded-xl p-3.5 border transition-all cursor-pointer ${
+              selectedStudentGroup === 'paid'
+                ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20'
+                : 'bg-emerald-50/60 border-emerald-200 hover:border-emerald-300'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-emerald-800">Paid Students</span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            </div>
+            <div className="flex items-end justify-between mt-2">
+              <span className="font-mono-num text-2xl font-bold text-emerald-700">
+                {studentStatusSummary.paid.length}
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                View
+                {selectedStudentGroup === 'paid' ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
+              </span>
+            </div>
+          </button>
+
+          {/* Due / Unpaid Students */}
+          <button
+            type="button"
+            onClick={() => toggleStudentGroup('due')}
+            aria-pressed={selectedStudentGroup === 'due'}
+            className={`text-left rounded-xl p-3.5 border transition-all cursor-pointer ${
+              selectedStudentGroup === 'due'
+                ? 'bg-red-50 border-red-500 ring-2 ring-red-500/20'
+                : 'bg-red-50/60 border-red-200 hover:border-red-300'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-red-800">Due / Unpaid</span>
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            </div>
+            <div className="flex items-end justify-between mt-2">
+              <span className="font-mono-num text-2xl font-bold text-red-700">
+                {studentStatusSummary.due.length}
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-red-800">
+                View
+                {selectedStudentGroup === 'due' ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
+              </span>
+            </div>
+          </button>
+
+          {/* Completed Students */}
+          <button
+            type="button"
+            onClick={() => toggleStudentGroup('completed')}
+            aria-pressed={selectedStudentGroup === 'completed'}
+            className={`text-left rounded-xl p-3.5 border transition-all cursor-pointer ${
+              selectedStudentGroup === 'completed'
+                ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
+                : 'bg-blue-50/40 border-amber-200 hover:border-amber-300'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#1E3A8A]">Completed</span>
+              <Award className="w-4 h-4 text-amber-600 shrink-0" />
+            </div>
+            <div className="flex items-end justify-between mt-2">
+              <span className="font-mono-num text-2xl font-bold text-amber-700">
+                {studentStatusSummary.completed.length}
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                View
+                {selectedStudentGroup === 'completed' ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
+              </span>
+            </div>
+          </button>
+
+          {/* Inactive Students */}
+          <button
+            type="button"
+            onClick={() => toggleStudentGroup('inactive')}
+            aria-pressed={selectedStudentGroup === 'inactive'}
+            className={`text-left rounded-xl p-3.5 border transition-all cursor-pointer ${
+              selectedStudentGroup === 'inactive'
+                ? 'bg-slate-200/80 border-slate-500 ring-2 ring-slate-400/30'
+                : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-600">Inactive</span>
+              <Ban className="w-4 h-4 text-slate-500 shrink-0" />
+            </div>
+            <div className="flex items-end justify-between mt-2">
+              <span className="font-mono-num text-2xl font-bold text-slate-700">
+                {studentStatusSummary.inactive.length}
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                View
+                {selectedStudentGroup === 'inactive' ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
+              </span>
+            </div>
+          </button>
+        </div>
+
+        {/* Clickable Quick List Table */}
+        {selectedStudentGroup && (
+          <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-[#0F172A]">
+                  {GROUP_META[selectedStudentGroup].title}
+                </span>
+                <span
+                  className={`font-mono-num text-[11px] font-bold px-2 py-0.5 rounded-full border ${GROUP_META[selectedStudentGroup].badgeClass}`}
+                >
+                  {activeGroupRows.length} · {studentStatusSummary.periodLabel}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedStudentGroup(null)}
+                aria-label="Close filtered student list"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {activeGroupRows.length === 0 ? (
+              <p className="py-6 px-4 text-center text-xs sm:text-sm text-slate-500">
+                No students in this group for {studentStatusSummary.periodLabel}.
+              </p>
+            ) : (
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 bg-white z-10">
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-600">
+                      <th className="py-2.5 px-4">Student Name</th>
+                      <th className="py-2.5 px-4">Contact Number</th>
+                      <th className="py-2.5 px-4">Type</th>
+                      <th className="py-2.5 px-4 text-right">Fee Amount (₹)</th>
+                      <th className="py-2.5 px-4">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
+                    {activeGroupRows.map(({ student: st, bucket, feeAmount, feeHint, statusLabel }) => (
+                      <tr key={st.id} className="hover:bg-slate-50/80">
+                        <td className="py-2.5 px-4 font-semibold text-[#0F172A] whitespace-nowrap">
+                          {st.name}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono-num text-slate-700 whitespace-nowrap">
+                          {st.phone}
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                              st.studentType === 'Regular'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : 'bg-blue-50 text-[#1E3A8A] border-blue-200'
+                            }`}
+                          >
+                            {st.studentType || 'Course'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <span className="font-mono-num font-bold text-[#0F172A]">
+                            {formatINR(feeAmount)}
+                          </span>
+                          {feeHint && (
+                            <span className="block text-[10px] text-slate-500">{feeHint}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                              bucket === 'paid'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : bucket === 'due'
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : bucket === 'completed'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-slate-100 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Responsive Charts Row */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { AppData, Student } from '../types';
 import { CAMPUS_LAB_IMAGE, INSTITUTE_LOGO_IMAGE } from '../data/seedData';
-import { buildWhatsAppHref, formatReadableDate, normalizePhone } from '../utils/helpers';
+import { buildWhatsAppHref, canonicalPhone, formatReadableDate } from '../utils/helpers';
 
 const AUTHORIZED_ADMIN_MOBILE_ID = '8017462677';
 const SECRET_CLICK_TARGET = 5;
@@ -97,7 +97,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleStudentLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    const digits = normalizePhone(contactNumber);
+    const digits = canonicalPhone(contactNumber);
     if (digits.length < 10) {
       const msg = 'Please enter your registered 10-digit Contact Number.';
       setLoginError(msg);
@@ -105,10 +105,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
-    const found = data.students.find((s) => {
-      const sDigits = normalizePhone(s.phone);
-      return sDigits === digits || sDigits.endsWith(digits) || digits.endsWith(sDigits);
-    });
+    const found = data.students.find((s) => canonicalPhone(s.phone) === digits);
 
     if (!found) {
       const msg =
@@ -138,7 +135,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleNewAdmissionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = regName.trim();
-    const cleanedPhone = normalizePhone(regPhone);
+    const cleanedPhone = canonicalPhone(regPhone);
     const trimmedEmail = regEmail.trim().toLowerCase();
 
     if (!trimmedName || cleanedPhone.length < 10 || !regCourseId) {
@@ -155,7 +152,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
-    const duplicate = data.students.find((s) => normalizePhone(s.phone) === cleanedPhone);
+    const duplicate = data.students.find((s) => canonicalPhone(s.phone) === cleanedPhone);
     if (duplicate) {
       onNotify(
         'info',

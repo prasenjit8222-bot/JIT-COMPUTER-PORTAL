@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppData,
   AuthSession,
@@ -19,25 +19,115 @@ import {
   getShortGradeFromPoints,
   getTodayISO,
   loadAppData,
+  normalizeStudent,
   removeStudentIncomeEntries,
   saveAppData,
   syncStudentIncomeEntries,
 } from './utils/helpers';
+import {
+  deleteCourseFromCloud,
+  deleteIncomeFromCloud,
+  deleteQuestionFromCloud,
+  deleteSpendFromCloud,
+  deleteStudentFromCloud,
+  saveCourseToCloud,
+  saveIncomeToCloud,
+  saveMultipleStudentsToCloud,
+  saveQuestionToCloud,
+  saveSettingsToCloud,
+  saveSpendToCloud,
+  saveStudentToCloud,
+  seedCloudIfEmpty,
+  subscribeToInstituteData,
+  syncStudentIncomeDeltaToCloud,
+} from './services/firestoreSync';
 import { AuthScreen } from './components/AuthScreen';
 import { StudentPortal } from './components/StudentPortal';
 import { AdminPortal } from './components/AdminPortal';
 import { StudentFormPayload } from './components/admin/AdminStudentsSection';
 import { ToastContainer } from './components/ToastContainer';
 
+function fireCloud(promise: Promise<unknown>): void {
+  void promise.catch(() => {
+    // Error details are already logged in structured JSON by handleFirestoreError;
+    // localStorage cache keeps the UI responsive if temporarily offline.
+  });
+}
+
 export default function App() {
   const [data, setData] = useState<AppData>(() => loadAppData());
+  const dataRef = useRef<AppData>(data);
   const [session, setSession] = useState<AuthSession>({ role: 'guest' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Persist every update to LocalStorage automatically
   useEffect(() => {
+    dataRef.current = data;
     saveAppData(data);
   }, [data]);
+
+  // Cross-device Firebase Firestore sync with automatic localStorage cache fallback
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+
+    const initCloudSync = async () => {
+      try {
+        await seedCloudIfEmpty(dataRef.current);
+      } catch {
+        // Offline or unreachable — continue attaching listeners / local cache
+      }
+      if (cancelled) return;
+
+      unsubscribe = subscribeToInstituteData({
+        onStudents: (cloudStudents) => {
+          const normalized = cloudStudents
+            .map(normalizeStudent)
+            .sort((a, b) => b.id.localeCompare(a.id));
+          setData((prev) => ({ ...prev, students: normalized }));
+        },
+        onCourses: (cloudCourses) => {
+          if (cloudCourses.length === 0) return;
+          setData((prev) => ({ ...prev, courses: cloudCourses }));
+        },
+        onQuestions: (cloudQuestions) => {
+          setData((prev) => ({ ...prev, questions: cloudQuestions }));
+        },
+        onIncomeEntries: (cloudIncome) => {
+          const sorted = [...cloudIncome].sort((a, b) => b.date.localeCompare(a.date));
+          setData((prev) => ({ ...prev, incomeEntries: sorted }));
+        },
+        onSpendEntries: (cloudSpend) => {
+          const sorted = [...cloudSpend].sort((a, b) => b.date.localeCompare(a.date));
+          setData((prev) => ({ ...prev, spendEntries: sorted }));
+        },
+        onSettings: (settings) => {
+          setData((prev) => ({
+            ...prev,
+            certificateConfig: {
+              ...prev.certificateConfig,
+              ...settings.certificateConfig,
+              templateMode: 'official_jit',
+              customBackgroundDataUrl: undefined,
+            },
+            globalMandatoryExamLock: Boolean(settings.globalMandatoryExamLock),
+            globalMandatoryExamLabel:
+              settings.globalMandatoryExamLabel || prev.globalMandatoryExamLabel,
+            globalMandatoryExamTriggeredAt: settings.globalMandatoryExamTriggeredAt,
+          }));
+        },
+        onError: () => {
+          // Structured error already logged; app continues using cached localStorage data
+        },
+      });
+    };
+
+    void initCloudSync();
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, []);
 
   const addToast = useCallback(
     (type: ToastMessage['type'], title: string, description?: string) => {
@@ -63,7 +153,7 @@ export default function App() {
   }): Student => {
     const newStudent: Student = {
       id: `stu-${Date.now()}`,
-      rollId: generateRollId(data.students),
+      rollId: generateRollId(dataRef.current.students),
       name: payload.name,
       phone: payload.phone,
       email: payload.email || '',
@@ -77,6 +167,8 @@ export default function App() {
       paidMonths: [],
       trackedMonths: [],
       paidMonthDates: {},
+      paidUpToMonth: undefined,
+      syncOnlyCurrentMonthToPnL: true,
       approvalStatus: 'Pending',
       courseStatus: 'Active',
       scheduledDays: ['Mon', 'Wed', 'Fri'],
@@ -103,6 +195,7 @@ export default function App() {
       ...prev,
       students: [newStudent, ...prev.students],
     }));
+    fireCloud(saveStudentToCloud(newStudent));
 
     return newStudent;
   };
@@ -112,127 +205,132 @@ export default function App() {
     submission: ExamSubmission,
     unlockMandatory: boolean
   ) => {
+    const currentData = dataRef.current;
+    const existing = currentData.students.find((s) => s.id === studentId);
+    if (!existing) return;
+
+    const updatedStudent: Student = {
+      ...existing,
+      examPoints: existing.examPoints + submission.score,
+      examHistory: [submission, ...existing.examHistory],
+      mandatoryExamDue: unlockMandatory ? false : existing.mandatoryExamDue,
+      lastQuarterlyExamDate: unlockMandatory ? submission.submittedAt : existing.lastQuarterlyExamDate,
+      mandatoryExamClearedGlobalAt: unlockMandatory
+        ? currentData.globalMandatoryExamTriggeredAt
+        : existing.mandatoryExamClearedGlobalAt,
+      notifications: [
+        {
+          id: `not-${Date.now()}`,
+          title: `Exam Completed (+${submission.score} Points)`,
+          message: `Scored ${submission.score}/${submission.maxScore} (${submission.percentage}%) in ${submission.examTitle}.`,
+          date: submission.submittedAt,
+          type: 'exam',
+          read: false,
+        },
+        ...existing.notifications,
+      ],
+    };
+
     setData((prev) => ({
       ...prev,
-      students: prev.students.map((st) => {
-        if (st.id !== studentId) return st;
-        return {
-          ...st,
-          examPoints: st.examPoints + submission.score,
-          examHistory: [submission, ...st.examHistory],
-          mandatoryExamDue: unlockMandatory ? false : st.mandatoryExamDue,
-          lastQuarterlyExamDate: unlockMandatory ? submission.submittedAt : st.lastQuarterlyExamDate,
-          mandatoryExamClearedGlobalAt: unlockMandatory
-            ? prev.globalMandatoryExamTriggeredAt
-            : st.mandatoryExamClearedGlobalAt,
-          notifications: [
-            {
-              id: `not-${Date.now()}`,
-              title: `Exam Completed (+${submission.score} Points)`,
-              message: `Scored ${submission.score}/${submission.maxScore} (${submission.percentage}%) in ${submission.examTitle}.`,
-              date: submission.submittedAt,
-              type: 'exam',
-              read: false,
-            },
-            ...st.notifications,
-          ],
-        };
-      }),
+      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
     }));
+    fireCloud(saveStudentToCloud(updatedStudent));
   };
 
   // --- ADMIN STUDENT ACTIONS ---
   const handleSaveStudent = (payload: StudentFormPayload) => {
     const today = getTodayISO();
     const currentYear = String(new Date().getFullYear());
-    const course = data.courses.find((c) => c.id === payload.courseId);
+    const currentData = dataRef.current;
+    const course = currentData.courses.find((c) => c.id === payload.courseId);
 
     if (payload.id) {
-      let issuedCertNo = payload.certificateNo;
-      setData((prev) => {
-        const autoNo =
-          payload.courseStatus === 'Completed' && !payload.certificateNo
-            ? generateNextCertificateNo(prev.students)
-            : payload.certificateNo;
-        issuedCertNo = autoNo;
-        let syncedIncome = prev.incomeEntries;
-        const nextStudents = prev.students.map((st) => {
-          if (st.id !== payload.id) return st;
-          const resolvedCertNo =
-            payload.courseStatus === 'Completed'
-              ? payload.certificateNo || st.certificateNo || autoNo
-              : payload.certificateNo || st.certificateNo;
-          issuedCertNo = resolvedCertNo;
-          const updated: Student = {
-            ...st,
-            name: payload.name,
-            phone: payload.phone,
-            email: payload.email,
-            courseId: payload.courseId,
-            admissionDate: payload.admissionDate,
-            studentType: payload.studentType,
-            admissionFee:
-              payload.studentType === 'Course' ? payload.totalCourseFee : payload.monthlyFee,
-            totalCourseFee: payload.totalCourseFee,
-            admissionFeePaid:
-              payload.studentType === 'Regular' ? payload.admissionFeePaid : false,
-            admissionFeePaidDate:
-              payload.studentType === 'Regular' && payload.admissionFeePaid
-                ? payload.admissionFeePaidDate || st.admissionFeePaidDate || today
-                : undefined,
-            monthlyFee: payload.studentType === 'Regular' ? payload.monthlyFee : 0,
-            paidMonths:
-              payload.studentType === 'Regular' ? [...payload.paidMonths].sort() : [],
-            trackedMonths:
-              payload.studentType === 'Regular' ? [...payload.trackedMonths].sort() : [],
-            paidMonthDates:
-              payload.studentType === 'Regular' ? payload.paidMonthDates || {} : {},
-            feeHistory: payload.studentType === 'Course' ? payload.feeHistory : [],
-            courseStatus: payload.courseStatus,
-            completionDate:
-              payload.courseStatus === 'Completed'
-                ? st.completionDate || today
-                : undefined,
-            mandatoryExamDue:
-              payload.courseStatus === 'Active' ? st.mandatoryExamDue : false,
-            photoDataUrl: payload.photoDataUrl,
-            certificateNo: resolvedCertNo,
-            certificateDuration:
-              payload.certificateDuration ||
-              st.certificateDuration ||
-              course?.duration.toLowerCase(),
-            certificateGrade:
-              payload.certificateGrade ||
-              st.certificateGrade ||
-              getShortGradeFromPoints(st.examPoints),
-            certificateIssuedYear:
-              payload.certificateIssuedYear || st.certificateIssuedYear || currentYear,
-          };
-          const summary = calculateStudentPaymentSummary(updated);
-          updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
-          syncedIncome = syncStudentIncomeEntries(syncedIncome, updated);
-          return updated;
-        });
-        return {
-          ...prev,
-          students: nextStudents,
-          incomeEntries: syncedIncome,
-        };
-      });
+      const existing = currentData.students.find((s) => s.id === payload.id);
+      if (!existing) return;
+
+      const resolvedCertNo =
+        payload.courseStatus === 'Completed'
+          ? payload.certificateNo || existing.certificateNo || generateNextCertificateNo(currentData.students)
+          : payload.certificateNo || existing.certificateNo;
+
+      const updated: Student = {
+        ...existing,
+        name: payload.name,
+        phone: payload.phone,
+        email: payload.email,
+        courseId: payload.courseId,
+        admissionDate: payload.admissionDate,
+        studentType: payload.studentType,
+        admissionFee:
+          payload.studentType === 'Course' ? payload.totalCourseFee : payload.monthlyFee,
+        totalCourseFee: payload.totalCourseFee,
+        admissionFeePaid:
+          payload.studentType === 'Regular' ? payload.admissionFeePaid : false,
+        admissionFeePaidDate:
+          payload.studentType === 'Regular' && payload.admissionFeePaid
+            ? payload.admissionFeePaidDate || existing.admissionFeePaidDate || today
+            : undefined,
+        monthlyFee: payload.studentType === 'Regular' ? payload.monthlyFee : 0,
+        paidMonths:
+          payload.studentType === 'Regular' ? [...payload.paidMonths].sort() : [],
+        trackedMonths:
+          payload.studentType === 'Regular' ? [...payload.trackedMonths].sort() : [],
+        paidMonthDates:
+          payload.studentType === 'Regular' ? payload.paidMonthDates || {} : {},
+        paidUpToMonth:
+          payload.studentType === 'Regular' ? payload.paidUpToMonth : undefined,
+        syncOnlyCurrentMonthToPnL:
+          payload.studentType === 'Regular' ? payload.syncOnlyCurrentMonthToPnL !== false : true,
+        feeHistory: payload.studentType === 'Course' ? payload.feeHistory : [],
+        courseStatus: payload.courseStatus,
+        completionDate:
+          payload.courseStatus === 'Completed'
+            ? existing.completionDate || today
+            : undefined,
+        mandatoryExamDue:
+          payload.courseStatus === 'Active' ? existing.mandatoryExamDue : false,
+        photoDataUrl: payload.photoDataUrl,
+        certificateNo: resolvedCertNo,
+        certificateDuration:
+          payload.certificateDuration ||
+          existing.certificateDuration ||
+          course?.duration.toLowerCase(),
+        certificateGrade:
+          payload.certificateGrade ||
+          existing.certificateGrade ||
+          getShortGradeFromPoints(existing.examPoints),
+        certificateIssuedYear:
+          payload.certificateIssuedYear || existing.certificateIssuedYear || currentYear,
+      };
+      const summary = calculateStudentPaymentSummary(updated);
+      updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
+
+      const prevIncome = currentData.incomeEntries;
+      const nextIncome = syncStudentIncomeEntries(prevIncome, updated);
+
+      setData((prev) => ({
+        ...prev,
+        students: prev.students.map((st) => (st.id === updated.id ? updated : st)),
+        incomeEntries: nextIncome,
+      }));
+      fireCloud(saveStudentToCloud(updated));
+      fireCloud(syncStudentIncomeDeltaToCloud(updated.id, prevIncome, nextIncome));
+
       addToast(
         'success',
         `Updated ${payload.name}`,
-        payload.courseStatus === 'Completed' && issuedCertNo
-          ? `Certificate saved & issued (${issuedCertNo}).`
+        payload.courseStatus === 'Completed' && resolvedCertNo
+          ? `Certificate saved & issued (${resolvedCertNo}).`
           : 'Student record & Profit/Loss ledger synced.'
       );
       return;
     }
 
-    const rollId = generateRollId(data.students);
+    const rollId = generateRollId(currentData.students);
     const certNo =
       payload.courseStatus === 'Completed'
-        ? payload.certificateNo || generateNextCertificateNo(data.students)
+        ? payload.certificateNo || generateNextCertificateNo(currentData.students)
         : payload.certificateNo;
     const newStudent: Student = {
       id: `stu-${Date.now()}`,
@@ -256,6 +354,10 @@ export default function App() {
       paidMonths: payload.studentType === 'Regular' ? [...payload.paidMonths].sort() : [],
       trackedMonths: payload.studentType === 'Regular' ? [...payload.trackedMonths].sort() : [],
       paidMonthDates: payload.studentType === 'Regular' ? payload.paidMonthDates || {} : {},
+      paidUpToMonth:
+        payload.studentType === 'Regular' ? payload.paidUpToMonth : undefined,
+      syncOnlyCurrentMonthToPnL:
+        payload.studentType === 'Regular' ? payload.syncOnlyCurrentMonthToPnL !== false : true,
       approvalStatus: 'Approved',
       courseStatus: payload.courseStatus,
       completionDate: payload.courseStatus === 'Completed' ? today : undefined,
@@ -277,11 +379,17 @@ export default function App() {
     const summary = calculateStudentPaymentSummary(newStudent);
     newStudent.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
 
+    const prevIncome = currentData.incomeEntries;
+    const nextIncome = syncStudentIncomeEntries(prevIncome, newStudent);
+
     setData((prev) => ({
       ...prev,
       students: [newStudent, ...prev.students],
-      incomeEntries: syncStudentIncomeEntries(prev.incomeEntries, newStudent),
+      incomeEntries: nextIncome,
     }));
+    fireCloud(saveStudentToCloud(newStudent));
+    fireCloud(syncStudentIncomeDeltaToCloud(newStudent.id, prevIncome, nextIncome));
+
     addToast(
       'success',
       `Added ${payload.name}`,
@@ -292,47 +400,46 @@ export default function App() {
   };
 
   const handleSetStudentStatus = (studentId: string, status: CourseStatus) => {
-    const target = data.students.find((s) => s.id === studentId);
-    const targetCourse = data.courses.find((c) => c.id === target?.courseId);
+    const currentData = dataRef.current;
+    const target = currentData.students.find((s) => s.id === studentId);
+    if (!target) return;
+    const targetCourse = currentData.courses.find((c) => c.id === target.courseId);
     const today = getTodayISO();
     const currentYear = String(new Date().getFullYear());
     const nextCertNo =
       status === 'Completed'
-        ? target?.certificateNo || generateNextCertificateNo(data.students)
-        : target?.certificateNo;
+        ? target.certificateNo || generateNextCertificateNo(currentData.students)
+        : target.certificateNo;
+
+    const updatedStudent: Student = {
+      ...target,
+      courseStatus: status,
+      completionDate: status === 'Completed' ? target.completionDate || today : undefined,
+      mandatoryExamDue: status === 'Active' ? target.mandatoryExamDue : false,
+      certificateNo: nextCertNo,
+      certificateDuration:
+        status === 'Completed'
+          ? target.certificateDuration || targetCourse?.duration.toLowerCase() || '12 months'
+          : target.certificateDuration,
+      certificateGrade:
+        status === 'Completed'
+          ? target.certificateGrade || getShortGradeFromPoints(target.examPoints)
+          : target.certificateGrade,
+      certificateIssuedYear:
+        status === 'Completed'
+          ? target.certificateIssuedYear || currentYear
+          : target.certificateIssuedYear,
+    };
 
     setData((prev) => ({
       ...prev,
-      students: prev.students.map((st) => {
-        if (st.id !== studentId) return st;
-        const resolvedCertNo =
-          status === 'Completed'
-            ? st.certificateNo || nextCertNo || generateNextCertificateNo(prev.students)
-            : st.certificateNo;
-        return {
-          ...st,
-          courseStatus: status,
-          completionDate: status === 'Completed' ? st.completionDate || today : undefined,
-          mandatoryExamDue: status === 'Active' ? st.mandatoryExamDue : false,
-          certificateNo: resolvedCertNo,
-          certificateDuration:
-            status === 'Completed'
-              ? st.certificateDuration || targetCourse?.duration.toLowerCase() || '12 months'
-              : st.certificateDuration,
-          certificateGrade:
-            status === 'Completed'
-              ? st.certificateGrade || getShortGradeFromPoints(st.examPoints)
-              : st.certificateGrade,
-          certificateIssuedYear:
-            status === 'Completed'
-              ? st.certificateIssuedYear || currentYear
-              : st.certificateIssuedYear,
-        };
-      }),
+      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
     }));
+    fireCloud(saveStudentToCloud(updatedStudent));
+
     addToast(
       status === 'Inactive' ? 'warning' : 'success',
-      `${target?.name || 'Student'} marked ${status}`,
+      `${target.name} marked ${status}`,
       status === 'Inactive'
         ? 'Portal access blocked with polite contact notice.'
         : status === 'Completed'
@@ -342,62 +449,74 @@ export default function App() {
   };
 
   const handleDeleteStudent = (studentId: string) => {
-    const target = data.students.find((s) => s.id === studentId);
+    const currentData = dataRef.current;
+    const target = currentData.students.find((s) => s.id === studentId);
+    const prevIncome = currentData.incomeEntries;
+    const nextIncome = removeStudentIncomeEntries(prevIncome, studentId);
+
     setData((prev) => ({
       ...prev,
       students: prev.students.filter((s) => s.id !== studentId),
-      incomeEntries: removeStudentIncomeEntries(prev.incomeEntries, studentId),
+      incomeEntries: nextIncome,
     }));
+    fireCloud(deleteStudentFromCloud(studentId));
+    fireCloud(syncStudentIncomeDeltaToCloud(studentId, prevIncome, nextIncome));
+
     addToast('info', `Deleted ${target?.name || 'Student'}`, 'Removed from Students Details & Profit/Loss ledger.');
   };
 
   const handleApproveStudent = (studentId: string) => {
-    const target = data.students.find((s) => s.id === studentId);
-    setData((prev) => {
-      let syncedIncome = prev.incomeEntries;
-      const nextStudents = prev.students.map((st) => {
-        if (st.id !== studentId) return st;
-        const approved: Student = {
-          ...st,
-          approvalStatus: 'Approved',
-          courseStatus: 'Active',
-          notifications: [
-            {
-              id: `not-${Date.now()}`,
-              title: 'Admission Approved',
-              message: `Welcome to Jharna Institute of Technology (JIT)! Sign in anytime using ${st.phone}.`,
-              date: getTodayISO(),
-              type: 'notice',
-              read: false,
-            },
-            ...st.notifications,
-          ],
-        };
-        syncedIncome = syncStudentIncomeEntries(syncedIncome, approved);
-        return approved;
-      });
-      return {
-        ...prev,
-        students: nextStudents,
-        incomeEntries: syncedIncome,
-      };
-    });
+    const currentData = dataRef.current;
+    const target = currentData.students.find((s) => s.id === studentId);
+    if (!target) return;
+
+    const approved: Student = {
+      ...target,
+      approvalStatus: 'Approved',
+      courseStatus: 'Active',
+      notifications: [
+        {
+          id: `not-${Date.now()}`,
+          title: 'Admission Approved',
+          message: `Welcome to Jharna Institute of Technology (JIT)! Sign in anytime using ${target.phone}.`,
+          date: getTodayISO(),
+          type: 'notice',
+          read: false,
+        },
+        ...target.notifications,
+      ],
+    };
+
+    const prevIncome = currentData.incomeEntries;
+    const nextIncome = syncStudentIncomeEntries(prevIncome, approved);
+
+    setData((prev) => ({
+      ...prev,
+      students: prev.students.map((st) => (st.id === studentId ? approved : st)),
+      incomeEntries: nextIncome,
+    }));
+    fireCloud(saveStudentToCloud(approved));
+    fireCloud(syncStudentIncomeDeltaToCloud(approved.id, prevIncome, nextIncome));
+
     addToast(
       'success',
-      `Approved ${target?.name || 'Student'}`,
+      `Approved ${target.name}`,
       'Moved into Students Details as Active.'
     );
   };
 
   const handleRejectStudent = (studentId: string) => {
-    const target = data.students.find((s) => s.id === studentId);
+    const target = dataRef.current.students.find((s) => s.id === studentId);
+    if (!target) return;
+    const updated: Student = { ...target, approvalStatus: 'Rejected' };
+
     setData((prev) => ({
       ...prev,
-      students: prev.students.map((st) =>
-        st.id === studentId ? { ...st, approvalStatus: 'Rejected' } : st
-      ),
+      students: prev.students.map((st) => (st.id === studentId ? updated : st)),
     }));
-    addToast('warning', `Rejected ${target?.name || 'Applicant'}`, 'Admission request marked Rejected.');
+    fireCloud(saveStudentToCloud(updated));
+
+    addToast('warning', `Rejected ${target.name}`, 'Admission request marked Rejected.');
   };
 
   // --- COURSES & EXAMS ACTIONS ---
@@ -408,6 +527,8 @@ export default function App() {
         ? prev.courses.map((c) => (c.id === course.id ? course : c))
         : [...prev.courses, course],
     }));
+    fireCloud(saveCourseToCloud(course));
+
     addToast(
       'success',
       isEdit ? `Updated ${course.code}` : `Added Course ${course.code}`,
@@ -416,16 +537,21 @@ export default function App() {
   };
 
   const handleDeleteCourse = (courseId: string) => {
-    const target = data.courses.find((c) => c.id === courseId);
-    if (data.courses.length <= 1) {
+    const currentData = dataRef.current;
+    const target = currentData.courses.find((c) => c.id === courseId);
+    if (currentData.courses.length <= 1) {
       addToast('warning', 'Cannot Delete Last Course', 'Keep at least one course in the catalog.');
       return;
     }
+    const questionsToDelete = currentData.questions.filter((q) => q.courseId === courseId);
     setData((prev) => ({
       ...prev,
       courses: prev.courses.filter((c) => c.id !== courseId),
       questions: prev.questions.filter((q) => q.courseId !== courseId),
     }));
+    fireCloud(deleteCourseFromCloud(courseId));
+    questionsToDelete.forEach((q) => fireCloud(deleteQuestionFromCloud(q.id)));
+
     addToast('info', `Deleted ${target?.name || 'Course'}`, 'Removed from Courses Catalog.');
   };
 
@@ -435,6 +561,8 @@ export default function App() {
       ...prev,
       questions: [...prev.questions, newQ],
     }));
+    fireCloud(saveQuestionToCloud(newQ));
+
     addToast('success', 'MCQ Question Added', 'Now live in student exams.');
   };
 
@@ -443,26 +571,47 @@ export default function App() {
       ...prev,
       questions: prev.questions.filter((q) => q.id !== questionId),
     }));
+    fireCloud(deleteQuestionFromCloud(questionId));
+
     addToast('info', 'Question Removed', 'Deleted from MCQ bank.');
   };
 
   const handleToggleGlobalMandatoryLock = (enabled: boolean, label: string) => {
     const triggerStamp = enabled ? new Date().toISOString() : undefined;
+    const currentData = dataRef.current;
+    const updatedStudents: Student[] = [];
+    const nextStudents = currentData.students.map((st) => {
+      if (st.approvalStatus !== 'Approved' || st.courseStatus !== 'Active') return st;
+      const nextSt: Student = {
+        ...st,
+        mandatoryExamDue: enabled,
+        mandatoryExamLabel: enabled ? label : st.mandatoryExamLabel,
+        lastQuarterlyExamDate: enabled ? st.lastQuarterlyExamDate : getTodayISO(),
+      };
+      updatedStudents.push(nextSt);
+      return nextSt;
+    });
+
     setData((prev) => ({
       ...prev,
       globalMandatoryExamLock: enabled,
       globalMandatoryExamLabel: label,
       globalMandatoryExamTriggeredAt: triggerStamp,
-      students: prev.students.map((st) => {
-        if (st.approvalStatus !== 'Approved' || st.courseStatus !== 'Active') return st;
-        return {
-          ...st,
-          mandatoryExamDue: enabled,
-          mandatoryExamLabel: enabled ? label : st.mandatoryExamLabel,
-          lastQuarterlyExamDate: enabled ? st.lastQuarterlyExamDate : getTodayISO(),
-        };
-      }),
+      students: nextStudents,
     }));
+    fireCloud(
+      saveSettingsToCloud({
+        certificateConfig: {
+          ...currentData.certificateConfig,
+          customBackgroundDataUrl: undefined,
+        },
+        globalMandatoryExamLock: enabled,
+        globalMandatoryExamLabel: label,
+        globalMandatoryExamTriggeredAt: triggerStamp,
+      })
+    );
+    fireCloud(saveMultipleStudentsToCloud(updatedStudents));
+
     addToast(
       enabled ? 'warning' : 'success',
       enabled ? 'Global Mandatory Exam Lock ON' : 'Global Mandatory Exam Lock OFF',
@@ -473,27 +622,31 @@ export default function App() {
   };
 
   const handleTriggerMandatoryExamForCourse = (courseId: string, label: string) => {
-    const course = data.courses.find((c) => c.id === courseId);
-    let affected = 0;
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => {
-        if (
-          st.courseId === courseId &&
-          st.approvalStatus === 'Approved' &&
-          st.courseStatus === 'Active'
-        ) {
-          affected += 1;
-          return {
-            ...st,
-            mandatoryExamDue: true,
-            mandatoryExamLabel: label,
-          };
-        }
-        return st;
-      }),
-    }));
+    const currentData = dataRef.current;
+    const course = currentData.courses.find((c) => c.id === courseId);
+    const updatedStudents: Student[] = [];
 
+    const nextStudents = currentData.students.map((st) => {
+      if (
+        st.courseId === courseId &&
+        st.approvalStatus === 'Approved' &&
+        st.courseStatus === 'Active'
+      ) {
+        const nextSt: Student = {
+          ...st,
+          mandatoryExamDue: true,
+          mandatoryExamLabel: label,
+        };
+        updatedStudents.push(nextSt);
+        return nextSt;
+      }
+      return st;
+    });
+
+    setData((prev) => ({ ...prev, students: nextStudents }));
+    fireCloud(saveMultipleStudentsToCloud(updatedStudents));
+
+    const affected = updatedStudents.length;
     addToast(
       affected > 0 ? 'success' : 'info',
       affected > 0
@@ -506,25 +659,31 @@ export default function App() {
   };
 
   const handleToggleStudentMandatoryLock = (studentId: string, lock: boolean, label?: string) => {
-    const target = data.students.find((s) => s.id === studentId);
+    const currentData = dataRef.current;
+    const target = currentData.students.find((s) => s.id === studentId);
+    if (!target) return;
+
+    const updatedStudent: Student = {
+      ...target,
+      mandatoryExamDue: lock,
+      mandatoryExamLabel: lock
+        ? label || currentData.globalMandatoryExamLabel
+        : target.mandatoryExamLabel,
+      lastQuarterlyExamDate: lock ? target.lastQuarterlyExamDate : getTodayISO(),
+      mandatoryExamClearedGlobalAt: lock
+        ? undefined
+        : currentData.globalMandatoryExamTriggeredAt,
+    };
+
     setData((prev) => ({
       ...prev,
-      students: prev.students.map((st) => {
-        if (st.id !== studentId) return st;
-        return {
-          ...st,
-          mandatoryExamDue: lock,
-          mandatoryExamLabel: lock ? label || prev.globalMandatoryExamLabel : st.mandatoryExamLabel,
-          lastQuarterlyExamDate: lock ? st.lastQuarterlyExamDate : getTodayISO(),
-          mandatoryExamClearedGlobalAt: lock
-            ? undefined
-            : prev.globalMandatoryExamTriggeredAt,
-        };
-      }),
+      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
     }));
+    fireCloud(saveStudentToCloud(updatedStudent));
+
     addToast(
       lock ? 'warning' : 'success',
-      lock ? `Mandatory Lock ON — ${target?.name}` : `Lock Cleared — ${target?.name}`,
+      lock ? `Mandatory Lock ON — ${target.name}` : `Lock Cleared — ${target.name}`,
       lock
         ? 'Student must complete their MCQ exam on next login.'
         : 'Student dashboard unlocked.'
@@ -532,7 +691,22 @@ export default function App() {
   };
 
   const handleUpdateCertificateConfig = (config: CertificateConfig) => {
-    setData((prev) => ({ ...prev, certificateConfig: config }));
+    const currentData = dataRef.current;
+    const cleanConfig: CertificateConfig = {
+      ...config,
+      templateMode: 'official_jit',
+      customBackgroundDataUrl: undefined,
+    };
+    setData((prev) => ({ ...prev, certificateConfig: cleanConfig }));
+    fireCloud(
+      saveSettingsToCloud({
+        certificateConfig: cleanConfig,
+        globalMandatoryExamLock: currentData.globalMandatoryExamLock,
+        globalMandatoryExamLabel: currentData.globalMandatoryExamLabel,
+        globalMandatoryExamTriggeredAt: currentData.globalMandatoryExamTriggeredAt,
+      })
+    );
+
     addToast(
       'success',
       'Certificate Template Saved',
@@ -550,23 +724,25 @@ export default function App() {
   }) => {
     const effectiveDate = payload.date || `${payload.monthKey}-01`;
     if (payload.id) {
+      const existing = dataRef.current.incomeEntries.find((e) => e.id === payload.id);
+      if (!existing) return;
+      const updatedEntry: ProfitLossIncomeEntry = {
+        ...existing,
+        category: 'Cyber Café',
+        monthKey: payload.monthKey,
+        date: effectiveDate,
+        amount: payload.amount,
+        note: payload.note || undefined,
+        label: `Cyber Café Income (${payload.monthKey})`,
+        isAutoSynced: false,
+      };
       setData((prev) => ({
         ...prev,
         incomeEntries: prev.incomeEntries.map((entry) =>
-          entry.id === payload.id
-            ? {
-                ...entry,
-                category: 'Cyber Café',
-                monthKey: payload.monthKey,
-                date: effectiveDate,
-                amount: payload.amount,
-                note: payload.note || undefined,
-                label: `Cyber Café Income (${payload.monthKey})`,
-                isAutoSynced: false,
-              }
-            : entry
+          entry.id === payload.id ? updatedEntry : entry
         ),
       }));
+      fireCloud(saveIncomeToCloud(updatedEntry));
       addToast('success', 'Cyber Café Income Updated', `Saved ₹${payload.amount.toLocaleString('en-IN')}.`);
       return;
     }
@@ -587,6 +763,7 @@ export default function App() {
       ...prev,
       incomeEntries: [newEntry, ...prev.incomeEntries],
     }));
+    fireCloud(saveIncomeToCloud(newEntry));
     addToast('success', 'Cyber Café Income Added', `Recorded ₹${payload.amount.toLocaleString('en-IN')} for ${payload.monthKey}.`);
   };
 
@@ -595,6 +772,7 @@ export default function App() {
       ...prev,
       incomeEntries: prev.incomeEntries.filter((entry) => entry.id !== entryId),
     }));
+    fireCloud(deleteIncomeFromCloud(entryId));
     addToast('info', 'Income Entry Deleted', 'Removed from Profit & Loss ledger.');
   };
 
@@ -607,21 +785,23 @@ export default function App() {
   }) => {
     const monthKey = payload.date.slice(0, 7);
     if (payload.id) {
+      const existing = dataRef.current.spendEntries.find((e) => e.id === payload.id);
+      if (!existing) return;
+      const updatedEntry: SpendEntry = {
+        ...existing,
+        date: payload.date,
+        monthKey,
+        purpose: payload.purpose,
+        amount: payload.amount,
+        note: payload.note || undefined,
+      };
       setData((prev) => ({
         ...prev,
         spendEntries: prev.spendEntries.map((entry) =>
-          entry.id === payload.id
-            ? {
-                ...entry,
-                date: payload.date,
-                monthKey,
-                purpose: payload.purpose,
-                amount: payload.amount,
-                note: payload.note || undefined,
-              }
-            : entry
+          entry.id === payload.id ? updatedEntry : entry
         ),
       }));
+      fireCloud(saveSpendToCloud(updatedEntry));
       addToast('success', 'Expense Updated', `${payload.purpose} — ₹${payload.amount.toLocaleString('en-IN')}.`);
       return;
     }
@@ -638,6 +818,7 @@ export default function App() {
       ...prev,
       spendEntries: [newEntry, ...prev.spendEntries],
     }));
+    fireCloud(saveSpendToCloud(newEntry));
     addToast('success', 'Expense Recorded', `${payload.purpose} — ₹${payload.amount.toLocaleString('en-IN')}.`);
   };
 
@@ -646,6 +827,7 @@ export default function App() {
       ...prev,
       spendEntries: prev.spendEntries.filter((entry) => entry.id !== spendId),
     }));
+    fireCloud(deleteSpendFromCloud(spendId));
     addToast('info', 'Expense Deleted', 'Removed from Profit & Loss ledger.');
   };
 
