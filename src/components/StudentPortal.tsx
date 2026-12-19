@@ -16,11 +16,13 @@ import {
   BookOpen,
   IndianRupee,
   Ban,
+  Receipt,
 } from 'lucide-react';
 import { INSTITUTE_LOGO_IMAGE } from '../data/seedData';
 import { AppData, ExamQuestion, ExamSubmission, Student } from '../types';
 import {
   buildWhatsAppHref,
+  calculateCourseFeeSummary,
   calculateStudentPaymentSummary,
   formatINR,
   formatReadableDate,
@@ -74,6 +76,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   const paymentSummary = useMemo(
     () => calculateStudentPaymentSummary(student),
+    [student]
+  );
+
+  const courseFeeSummary = useMemo(
+    () => calculateCourseFeeSummary(student),
     [student]
   );
 
@@ -590,10 +597,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     <div className="bg-slate-50 border border-slate-100 rounded-xl p-4">
                       <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
                         <IndianRupee className="w-3.5 h-3.5 text-[#1E3A8A]" />
-                        <span>Monthly Fees</span>
+                        <span>
+                          {student.studentType === 'Regular'
+                            ? 'Monthly / Advance Fee'
+                            : 'Total Course Fee'}
+                        </span>
                       </div>
                       <p className="font-mono-num font-bold text-base text-[#1E3A8A] mt-1">
-                        {formatINR(student.monthlyFee)} / month
+                        {student.studentType === 'Regular'
+                          ? `${formatINR(student.monthlyFee)} / month`
+                          : formatINR(courseFeeSummary.totalCourseFee)}
                       </p>
                     </div>
                     <div className="bg-slate-50 border border-slate-100 rounded-xl p-4">
@@ -608,93 +621,219 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   </div>
                 </section>
 
-                {/* Paid Months & Pending / Due Payments */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {/* Paid Months */}
-                  <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col">
-                    <div className="flex items-center justify-between gap-2 mb-4">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                        <h3 className="font-display text-base font-bold text-[#0F172A]">
-                          Paid Months
-                        </h3>
-                      </div>
-                      <span className="font-mono-num text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {paymentSummary.paidMonthLabels.length} Paid
-                      </span>
-                    </div>
-
-                    {paymentSummary.paidMonthLabels.length === 0 ? (
-                      <p className="text-sm text-slate-500 bg-slate-50 rounded-xl p-4 border border-slate-100">
-                        No months marked as paid yet.
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-2">
-                        {paymentSummary.paidMonthLabels.map((label) => (
-                          <span
-                            key={label}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            {label}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-
-                  {/* Pending / Due Payments */}
-                  <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col">
-                    <div className="flex items-center justify-between gap-2 mb-4">
-                      <div className="flex items-center gap-2">
-                        {paymentSummary.dueCount > 0 ? (
-                          <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
-                        ) : (
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                        )}
-                        <h3 className="font-display text-base font-bold text-[#0F172A]">
-                          Pending / Due Payments
-                        </h3>
+                {/* Dedicated Fee Breakdown by Student Type (Regular vs Course) */}
+                {student.studentType === 'Regular' ? (
+                  <div className="space-y-6">
+                    {/* Advance Paid at Admission Status Banner */}
+                    <section className="bg-white border border-slate-200 rounded-2xl px-6 py-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                            student.admissionFeePaid
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-500 border border-slate-200'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <p className="text-xs text-slate-500 font-medium">
+                            Advance Paid at Admission
+                          </p>
+                          <p className="text-sm font-bold text-[#0F172A]">
+                            {student.admissionFeePaid
+                              ? `Paid (${formatINR(student.monthlyFee)})`
+                              : 'Not Paid Yet'}
+                          </p>
+                        </div>
                       </div>
                       <span
-                        className={`font-mono-num text-xs font-bold px-2.5 py-1 rounded-full border ${
-                          paymentSummary.dueCount > 0
-                            ? 'bg-red-50 text-red-700 border-red-200'
-                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold border ${
+                          student.admissionFeePaid
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
                         }`}
                       >
-                        {paymentSummary.dueCount} {paymentSummary.dueCount === 1 ? 'Month' : 'Months'} Due
+                        {student.admissionFeePaid ? 'Advance Paid' : 'Pending'}
                       </span>
+                    </section>
+
+                    {/* Paid Months & Unpaid / Due Months */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      {/* Paid Months */}
+                      <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col">
+                        <div className="flex items-center justify-between gap-2 mb-4">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                            <h3 className="font-display text-base font-bold text-[#0F172A]">
+                              Paid Months
+                            </h3>
+                          </div>
+                          <span className="font-mono-num text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            {paymentSummary.paidMonthLabels.length} Paid
+                          </span>
+                        </div>
+
+                        {paymentSummary.paidMonthLabels.length === 0 ? (
+                          <p className="text-sm text-slate-500 bg-slate-50 rounded-xl p-4 border border-slate-100">
+                            No months marked as paid yet.
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {paymentSummary.paidMonthLabels.map((label) => (
+                              <span
+                                key={label}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                {label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Pending / Due Months */}
+                      <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col">
+                        <div className="flex items-center justify-between gap-2 mb-4">
+                          <div className="flex items-center gap-2">
+                            {paymentSummary.dueCount > 0 ? (
+                              <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                            ) : (
+                              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                            )}
+                            <h3 className="font-display text-base font-bold text-[#0F172A]">
+                              Unpaid / Due Months
+                            </h3>
+                          </div>
+                          <span
+                            className={`font-mono-num text-xs font-bold px-2.5 py-1 rounded-full border ${
+                              paymentSummary.dueCount > 0
+                                ? 'bg-red-50 text-red-700 border-red-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {paymentSummary.dueCount}{' '}
+                            {paymentSummary.dueCount === 1 ? 'Month' : 'Months'} Due
+                          </span>
+                        </div>
+
+                        {paymentSummary.dueCount === 0 ? (
+                          <p className="text-sm text-emerald-800 bg-emerald-50 rounded-xl p-4 border border-emerald-200 font-medium">
+                            All payments are up to date! Zero pending months.
+                          </p>
+                        ) : (
+                          <div className="space-y-4">
+                            <div className="flex flex-wrap gap-2">
+                              {paymentSummary.dueMonthLabels.map((label) => (
+                                <span
+                                  key={label}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-50 text-red-800 border border-red-200"
+                                >
+                                  {label}
+                                </span>
+                              ))}
+                            </div>
+                            {student.monthlyFee > 0 && (
+                              <p className="text-xs text-slate-600 pt-3 border-t border-slate-100">
+                                Total Due Amount:{' '}
+                                <strong className="font-mono-num text-sm text-red-700">
+                                  {formatINR(paymentSummary.totalDueAmount)}
+                                </strong>
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </section>
+                    </div>
+                  </div>
+                ) : (
+                  /* COURSE STUDENT: Total Course Fee, Total Paid, Due Balance + Manual Payments List */
+                  <div className="space-y-6">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
+                        <p className="text-xs font-medium text-slate-500">Total Course Fee</p>
+                        <p className="font-mono-num text-2xl font-bold text-[#0F172A] mt-1">
+                          {formatINR(courseFeeSummary.totalCourseFee)}
+                        </p>
+                      </div>
+                      <div className="bg-white border border-emerald-200 rounded-2xl p-5 shadow-xs">
+                        <p className="text-xs font-medium text-emerald-700">Total Paid</p>
+                        <p className="font-mono-num text-2xl font-bold text-emerald-700 mt-1">
+                          {formatINR(courseFeeSummary.totalPaid)}
+                        </p>
+                      </div>
+                      <div
+                        className={`bg-white border rounded-2xl p-5 shadow-xs ${
+                          courseFeeSummary.dueBalance > 0
+                            ? 'border-red-200'
+                            : 'border-emerald-200'
+                        }`}
+                      >
+                        <p
+                          className={`text-xs font-medium ${
+                            courseFeeSummary.dueBalance > 0
+                              ? 'text-red-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          Due Balance
+                        </p>
+                        <p
+                          className={`font-mono-num text-2xl font-bold mt-1 ${
+                            courseFeeSummary.dueBalance > 0
+                              ? 'text-red-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {formatINR(Math.max(0, courseFeeSummary.dueBalance))}
+                        </p>
+                      </div>
                     </div>
 
-                    {paymentSummary.dueCount === 0 ? (
-                      <p className="text-sm text-emerald-800 bg-emerald-50 rounded-xl p-4 border border-emerald-200 font-medium">
-                        All payments are up to date! Zero pending months.
-                      </p>
-                    ) : (
-                      <div className="space-y-4">
-                        <div className="flex flex-wrap gap-2">
-                          {paymentSummary.dueMonthLabels.map((label) => (
-                            <span
-                              key={label}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-50 text-red-800 border border-red-200"
+                    <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+                      <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Receipt className="w-5 h-5 text-[#1E3A8A]" />
+                          <h3 className="font-display text-base font-bold text-[#0F172A]">
+                            Manual Payments History
+                          </h3>
+                        </div>
+                        <span className="font-mono-num text-xs font-bold px-2.5 py-1 rounded-full bg-blue-50 text-[#1E3A8A] border border-blue-200">
+                          {courseFeeSummary.payments.length}{' '}
+                          {courseFeeSummary.payments.length === 1 ? 'Payment' : 'Payments'}
+                        </span>
+                      </div>
+
+                      {courseFeeSummary.payments.length === 0 ? (
+                        <p className="p-6 text-sm text-slate-500 text-center">
+                          No payments recorded yet. Contact JIT Computer Training Institute for any queries.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100">
+                          {courseFeeSummary.payments.map((p) => (
+                            <div
+                              key={p.id}
+                              className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-3"
                             >
-                              {label}
-                            </span>
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-[#0F172A]">
+                                  {p.remarks || p.monthLabel || 'Course Payment'}
+                                </p>
+                                <p className="text-xs font-mono-num text-slate-500 mt-0.5">
+                                  {formatReadableDate(p.paidDate)}
+                                </p>
+                              </div>
+                              <p className="font-mono-num text-sm font-bold text-emerald-700 shrink-0">
+                                {formatINR(p.amountPaid)}
+                              </p>
+                            </div>
                           ))}
                         </div>
-                        {student.monthlyFee > 0 && (
-                          <p className="text-xs text-slate-600 pt-3 border-t border-slate-100">
-                            Total Due Amount:{' '}
-                            <strong className="font-mono-num text-sm text-red-700">
-                              {formatINR(paymentSummary.totalDueAmount)}
-                            </strong>
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </section>
-                </div>
+                      )}
+                    </section>
+                  </div>
+                )}
 
                 {/* Help / Contact Note */}
                 <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">

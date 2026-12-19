@@ -71,9 +71,11 @@ export default function App() {
       admissionDate: getTodayISO(),
       studentType: 'Course',
       admissionFee: 0,
+      totalCourseFee: 0,
       admissionFeePaid: false,
       monthlyFee: 0,
       paidMonths: [],
+      trackedMonths: [],
       paidMonthDates: {},
       approvalStatus: 'Pending',
       courseStatus: 'Active',
@@ -169,14 +171,23 @@ export default function App() {
             courseId: payload.courseId,
             admissionDate: payload.admissionDate,
             studentType: payload.studentType,
-            admissionFee: payload.admissionFee,
-            admissionFeePaid: payload.admissionFeePaid,
-            admissionFeePaidDate: payload.admissionFeePaid
-              ? payload.admissionFeePaidDate || st.admissionFeePaidDate || today
-              : undefined,
-            monthlyFee: payload.monthlyFee,
-            paidMonths: [...payload.paidMonths].sort(),
-            paidMonthDates: payload.paidMonthDates || {},
+            admissionFee:
+              payload.studentType === 'Course' ? payload.totalCourseFee : payload.monthlyFee,
+            totalCourseFee: payload.totalCourseFee,
+            admissionFeePaid:
+              payload.studentType === 'Regular' ? payload.admissionFeePaid : false,
+            admissionFeePaidDate:
+              payload.studentType === 'Regular' && payload.admissionFeePaid
+                ? payload.admissionFeePaidDate || st.admissionFeePaidDate || today
+                : undefined,
+            monthlyFee: payload.studentType === 'Regular' ? payload.monthlyFee : 0,
+            paidMonths:
+              payload.studentType === 'Regular' ? [...payload.paidMonths].sort() : [],
+            trackedMonths:
+              payload.studentType === 'Regular' ? [...payload.trackedMonths].sort() : [],
+            paidMonthDates:
+              payload.studentType === 'Regular' ? payload.paidMonthDates || {} : {},
+            feeHistory: payload.studentType === 'Course' ? payload.feeHistory : [],
             courseStatus: payload.courseStatus,
             completionDate:
               payload.courseStatus === 'Completed'
@@ -232,14 +243,19 @@ export default function App() {
       courseId: payload.courseId,
       admissionDate: payload.admissionDate,
       studentType: payload.studentType,
-      admissionFee: payload.admissionFee,
-      admissionFeePaid: payload.admissionFeePaid,
-      admissionFeePaidDate: payload.admissionFeePaid
-        ? payload.admissionFeePaidDate || today
-        : undefined,
-      monthlyFee: payload.monthlyFee,
-      paidMonths: [...payload.paidMonths].sort(),
-      paidMonthDates: payload.paidMonthDates || {},
+      admissionFee:
+        payload.studentType === 'Course' ? payload.totalCourseFee : payload.monthlyFee,
+      totalCourseFee: payload.totalCourseFee,
+      admissionFeePaid:
+        payload.studentType === 'Regular' ? payload.admissionFeePaid : false,
+      admissionFeePaidDate:
+        payload.studentType === 'Regular' && payload.admissionFeePaid
+          ? payload.admissionFeePaidDate || today
+          : undefined,
+      monthlyFee: payload.studentType === 'Regular' ? payload.monthlyFee : 0,
+      paidMonths: payload.studentType === 'Regular' ? [...payload.paidMonths].sort() : [],
+      trackedMonths: payload.studentType === 'Regular' ? [...payload.trackedMonths].sort() : [],
+      paidMonthDates: payload.studentType === 'Regular' ? payload.paidMonthDates || {} : {},
       approvalStatus: 'Approved',
       courseStatus: payload.courseStatus,
       completionDate: payload.courseStatus === 'Completed' ? today : undefined,
@@ -247,7 +263,7 @@ export default function App() {
       attendance: [],
       feeStatus: 'Due',
       autoReminderEnabled: true,
-      feeHistory: [],
+      feeHistory: payload.studentType === 'Course' ? payload.feeHistory : [],
       examPoints: 0,
       examHistory: [],
       mandatoryExamDue: false,

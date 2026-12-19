@@ -1,6 +1,7 @@
 import {
   AppData,
   DayOfWeek,
+  FeePayment,
   ProfitLossIncomeEntry,
   SpendEntry,
   Student,
@@ -27,23 +28,53 @@ function normalizeStudent(raw: Student): Student {
   const paidMonths = Array.isArray(raw.paidMonths)
     ? Array.from(new Set(raw.paidMonths.filter((m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)))).sort()
     : [];
+  const trackedMonths = Array.isArray(raw.trackedMonths)
+    ? Array.from(new Set(raw.trackedMonths.filter((m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)))).sort()
+    : undefined;
   const monthlyFee = Number.isFinite(Number(raw.monthlyFee)) ? Math.max(0, Number(raw.monthlyFee)) : 0;
   const admissionFee = Number.isFinite(Number(raw.admissionFee)) ? Math.max(0, Number(raw.admissionFee)) : 0;
+  const totalCourseFee = Number.isFinite(Number(raw.totalCourseFee))
+    ? Math.max(0, Number(raw.totalCourseFee))
+    : admissionFee;
   const studentType = raw.studentType === 'Regular' ? 'Regular' : 'Course';
+  let feeHistory: FeePayment[] = Array.isArray(raw.feeHistory) ? raw.feeHistory : [];
+
+  // Smooth one-time migration: legacy paid Course admission fee becomes a manual payment item
+  if (
+    studentType === 'Course' &&
+    feeHistory.length === 0 &&
+    Boolean(raw.admissionFeePaid) &&
+    admissionFee > 0
+  ) {
+    feeHistory = [
+      {
+        id: `legacy-adm-${raw.id}`,
+        receiptNo: raw.rollId || 'MANUAL',
+        monthLabel: 'Admission / Course Fee',
+        amountPaid: admissionFee,
+        paidDate: raw.admissionFeePaidDate || raw.admissionDate || getTodayISO(),
+        paymentMode: 'Cash',
+        remarks: 'Admission / Course Fee',
+      },
+    ];
+  }
+
   return {
     ...raw,
     email: raw.email || '',
     studentType,
     admissionFee,
+    totalCourseFee,
     admissionFeePaid: Boolean(raw.admissionFeePaid),
     admissionFeePaidDate: raw.admissionFeePaidDate,
     monthlyFee,
     paidMonths,
+    trackedMonths,
     paidMonthDates: raw.paidMonthDates && typeof raw.paidMonthDates === 'object' ? raw.paidMonthDates : {},
     courseStatus,
     scheduledDays: Array.isArray(raw.scheduledDays) ? raw.scheduledDays : [],
     attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
-    feeHistory: Array.isArray(raw.feeHistory) ? raw.feeHistory : [],
+    feeHistory,
     examHistory: Array.isArray(raw.examHistory) ? raw.examHistory : [],
     notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
   };
@@ -261,15 +292,49 @@ export interface StudentPaymentSummary {
   totalDueAmount: number;
 }
 
+export interface CourseFeeSummary {
+  totalCourseFee: number;
+  totalPaid: number;
+  dueBalance: number;
+  payments: FeePayment[];
+}
+
+export function calculateCourseFeeSummary(student: Student): CourseFeeSummary {
+  const totalCourseFee = Math.max(0, Number(student.totalCourseFee ?? student.admissionFee) || 0);
+  const payments = Array.isArray(student.feeHistory) ? [...student.feeHistory] : [];
+  payments.sort((a, b) => b.paidDate.localeCompare(a.paidDate));
+  const totalPaid = payments.reduce((sum, p) => sum + Math.max(0, Number(p.amountPaid) || 0), 0);
+  const dueBalance = totalCourseFee - totalPaid;
+  return { totalCourseFee, totalPaid, dueBalance, payments };
+}
+
 export function calculateStudentPaymentSummary(student: Student): StudentPaymentSummary {
+  if (student.studentType === 'Course') {
+    const courseSummary = calculateCourseFeeSummary(student);
+    return {
+      allMonths: [],
+      paidMonthKeys: [],
+      paidMonthLabels: [],
+      dueMonthKeys: [],
+      dueMonthLabels: [],
+      dueCount: courseSummary.dueBalance > 0 ? 1 : 0,
+      totalPaidAmount: courseSummary.totalPaid,
+      totalDueAmount: Math.max(0, courseSummary.dueBalance),
+    };
+  }
+
   const currentKey = getMonthKey(new Date());
   const paidSet = new Set(Array.isArray(student.paidMonths) ? student.paidMonths : []);
-  const allMonths = getMonthSequence(student.admissionDate, Array.from(paidSet), 0);
+  const extraKeys = [
+    ...Array.from(paidSet),
+    ...(Array.isArray(student.trackedMonths) ? student.trackedMonths : []),
+  ];
+  const allMonths = getMonthSequence(student.admissionDate, extraKeys, 0);
 
   const paidMonthKeys = allMonths.filter((m) => paidSet.has(m.key)).map((m) => m.key);
   const paidMonthLabels = paidMonthKeys.map(formatMonthKey);
 
-  // Due months are unpaid months from Date of Joining up to and including the current month
+  // Due months are unpaid months from Date of Joining (or tracked list) up to and including the current month
   const dueMonthKeys = allMonths
     .filter((m) => m.key <= currentKey && !paidSet.has(m.key))
     .map((m) => m.key);
@@ -433,7 +498,11 @@ export function generateNextCertificateNo(existingStudents: Student[]): string {
   return `JITCTI ${String(maxNum + 1).padStart(4, '0')}`;
 }
 
-export function buildCertificateFileName(studentName: string, certNo: string, ext: 'png' | 'pdf'): string {
+export function buildCertificateFileName(
+  studentName: string,
+  certNo: string,
+  ext: 'jpg' | 'png' | 'pdf'
+): string {
   const safeName = studentName.trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'Student';
   const safeCert = certNo.trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'JITCTI';
   return `JIT_Certificate_${safeName}_${safeCert}.${ext}`;
@@ -470,49 +539,74 @@ export function syncStudentIncomeEntries(
 
   const today = getTodayISO();
   const currentMonthKey = getMonthKey(new Date());
-  const category = student.studentType === 'Regular' ? 'Regular' : 'Course';
   const generated: ProfitLossIncomeEntry[] = [];
 
-  // 1. Admission / Course Fee (unique per student)
-  const admissionAmount = Math.max(0, Number(student.admissionFee) || 0);
-  if (student.admissionFeePaid && admissionAmount > 0) {
-    const paidDate = student.admissionFeePaidDate || student.admissionDate || today;
-    const monthKey = /^\d{4}-\d{2}/.test(paidDate) ? paidDate.slice(0, 7) : currentMonthKey;
-    const sourceKey = `stu:${student.id}:admission`;
-    generated.push({
-      id: `inc-${sourceKey}`,
-      sourceKey,
-      category,
-      studentId: student.id,
-      studentName: student.name,
-      label: `${category === 'Course' ? 'Course / Admission Fee' : 'Admission Fee'} — ${student.name}`,
-      amount: admissionAmount,
-      monthKey,
-      date: paidDate,
-      note: `Auto-synced from ${student.name} (${student.phone})`,
-      isAutoSynced: true,
-    });
-  }
+  if (student.studentType === 'Regular') {
+    const monthlyAmount = Math.max(0, Number(student.monthlyFee) || 0);
 
-  // 2. Monthly Fees (unique per student + monthKey)
-  const monthlyAmount = Math.max(0, Number(student.monthlyFee) || 0);
-  const uniquePaidMonths = Array.from(new Set(student.paidMonths || [])).sort();
-  if (monthlyAmount > 0) {
-    uniquePaidMonths.forEach((mKey) => {
-      if (!/^\d{4}-\d{2}$/.test(mKey)) return;
-      const sourceKey = `stu:${student.id}:month:${mKey}`;
-      const recordedDate =
-        student.paidMonthDates?.[mKey] || (mKey === currentMonthKey ? today : `${mKey}-05`);
+    // 1. Advance Paid at Admission (uses unified Monthly / Advance Fee ₹)
+    if (student.admissionFeePaid && monthlyAmount > 0) {
+      const paidDate = student.admissionFeePaidDate || student.admissionDate || today;
+      const monthKey = /^\d{4}-\d{2}/.test(paidDate) ? paidDate.slice(0, 7) : currentMonthKey;
+      const sourceKey = `stu:${student.id}:admission`;
       generated.push({
         id: `inc-${sourceKey}`,
         sourceKey,
-        category,
+        category: 'Regular',
         studentId: student.id,
         studentName: student.name,
-        label: `Monthly Fee (${formatMonthKey(mKey)}) — ${student.name}`,
+        label: `Advance Paid at Admission — ${student.name}`,
         amount: monthlyAmount,
-        monthKey: mKey,
-        date: recordedDate,
+        monthKey,
+        date: paidDate,
+        note: `Auto-synced from ${student.name} (${student.phone})`,
+        isAutoSynced: true,
+      });
+    }
+
+    // 2. Paid Monthly Fee chips (unique per student + monthKey)
+    const uniquePaidMonths = Array.from(new Set(student.paidMonths || [])).sort();
+    if (monthlyAmount > 0) {
+      uniquePaidMonths.forEach((mKey) => {
+        if (!/^\d{4}-\d{2}$/.test(mKey)) return;
+        const sourceKey = `stu:${student.id}:month:${mKey}`;
+        const recordedDate =
+          student.paidMonthDates?.[mKey] || (mKey === currentMonthKey ? today : `${mKey}-05`);
+        generated.push({
+          id: `inc-${sourceKey}`,
+          sourceKey,
+          category: 'Regular',
+          studentId: student.id,
+          studentName: student.name,
+          label: `Monthly Fee (${formatMonthKey(mKey)}) — ${student.name}`,
+          amount: monthlyAmount,
+          monthKey: mKey,
+          date: recordedDate,
+          note: `Auto-synced from ${student.name} (${student.phone})`,
+          isAutoSynced: true,
+        });
+      });
+    }
+  } else {
+    // Student Type = 'Course': sync 100% of manual payment entries only (NOT unpaid Total Course Fee)
+    const payments = Array.isArray(student.feeHistory) ? student.feeHistory : [];
+    payments.forEach((payment) => {
+      const amount = Math.max(0, Number(payment.amountPaid) || 0);
+      if (amount <= 0) return;
+      const paidDate = payment.paidDate || today;
+      const monthKey = /^\d{4}-\d{2}/.test(paidDate) ? paidDate.slice(0, 7) : currentMonthKey;
+      const desc = (payment.remarks || payment.monthLabel || 'Course Payment').trim();
+      const sourceKey = `stu:${student.id}:payment:${payment.id}`;
+      generated.push({
+        id: `inc-${sourceKey}`,
+        sourceKey,
+        category: 'Course',
+        studentId: student.id,
+        studentName: student.name,
+        label: `${desc} — ${student.name}`,
+        amount,
+        monthKey,
+        date: paidDate,
         note: `Auto-synced from ${student.name} (${student.phone})`,
         isAutoSynced: true,
       });

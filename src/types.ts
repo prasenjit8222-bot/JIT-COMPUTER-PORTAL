@@ -81,11 +81,13 @@ export interface Student {
   courseId: string;
   admissionDate: string; // Date of Joining (YYYY-MM-DD)
   studentType: StudentType; // 'Course' | 'Regular' (routes income to Profit & Loss)
-  admissionFee: number; // Admission / Course Fees in ₹
-  admissionFeePaid: boolean; // Whether Admission / Course fee is paid
+  admissionFee: number; // Legacy/shared numeric fee field
+  totalCourseFee?: number; // Total Course Fee in ₹ (for studentType = 'Course')
+  admissionFeePaid: boolean; // For 'Regular': Advance Paid at Admission checkbox
   admissionFeePaidDate?: string; // YYYY-MM-DD
-  monthlyFee: number; // Monthly fee amount in ₹
+  monthlyFee: number; // For 'Regular': Unified Monthly / Advance Fee in ₹
   paidMonths: string[]; // Array of YYYY-MM keys marked Paid
+  trackedMonths?: string[]; // Manually managed month chips (YYYY-MM) for Regular students
   paidMonthDates?: Record<string, string>; // Optional paid date per month key
   approvalStatus: ApprovalStatus;
   courseStatus: CourseStatus; // Active | Inactive | Completed

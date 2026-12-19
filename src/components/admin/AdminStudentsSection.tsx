@@ -16,12 +16,15 @@ import {
   Download,
   User,
 } from 'lucide-react';
-import { AppData, CourseStatus, Student, StudentType } from '../../types';
+import { AppData, CourseStatus, FeePayment, Student, StudentType } from '../../types';
 import {
+  calculateCourseFeeSummary,
   calculateStudentPaymentSummary,
   formatINR,
+  formatMonthKey,
   formatReadableDate,
   generateNextCertificateNo,
+  getMonthKey,
   getMonthSequence,
   getShortGradeFromPoints,
   getTodayISO,
@@ -37,12 +40,15 @@ export interface StudentFormPayload {
   courseId: string;
   admissionDate: string;
   studentType: StudentType;
+  totalCourseFee: number;
   admissionFee: number;
   admissionFeePaid: boolean;
   admissionFeePaidDate?: string;
   monthlyFee: number;
   paidMonths: string[];
+  trackedMonths: string[];
   paidMonthDates?: Record<string, string>;
+  feeHistory: FeePayment[];
   courseStatus: CourseStatus;
   photoDataUrl?: string;
   certificateNo?: string;
@@ -50,6 +56,12 @@ export interface StudentFormPayload {
   certificateGrade?: string;
   certificateIssuedYear?: string;
 }
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const PICKER_YEARS = ['2024', '2025', '2026', '2027'];
 
 interface AdminStudentsSectionProps {
   data: AppData;
@@ -84,13 +96,30 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   const [courseId, setCourseId] = useState(data.courses[0]?.id || '');
   const [joiningDate, setJoiningDate] = useState(getTodayISO());
   const [studentType, setStudentType] = useState<StudentType>('Course');
-  const [admissionFee, setAdmissionFee] = useState('');
+
+  // Regular Student Unified Monthly / Advance Fee State
   const [admissionFeePaid, setAdmissionFeePaid] = useState(false);
   const [admissionFeePaidDate, setAdmissionFeePaidDate] = useState<string | undefined>(undefined);
-  const [monthlyFee, setMonthlyFee] = useState('0');
+  const [monthlyFee, setMonthlyFee] = useState('');
   const [paidMonths, setPaidMonths] = useState<string[]>([]);
+  const [trackedMonths, setTrackedMonths] = useState<string[]>([]);
   const [paidMonthDates, setPaidMonthDates] = useState<Record<string, string>>({});
-  const [extraFutureMonths, setExtraFutureMonths] = useState(0);
+  const [pickerMonth, setPickerMonth] = useState<string>(
+    String(new Date().getMonth() + 1).padStart(2, '0')
+  );
+  const [pickerYear, setPickerYear] = useState<string>(
+    PICKER_YEARS.includes(String(new Date().getFullYear()))
+      ? String(new Date().getFullYear())
+      : '2026'
+  );
+
+  // Course Student 100% Manual Fee & Payment History State
+  const [totalCourseFee, setTotalCourseFee] = useState('');
+  const [coursePayments, setCoursePayments] = useState<FeePayment[]>([]);
+  const [manualPayDate, setManualPayDate] = useState(getTodayISO());
+  const [manualPayNote, setManualPayNote] = useState('');
+  const [manualPayAmount, setManualPayAmount] = useState('');
+
   const [status, setStatus] = useState<CourseStatus>('Active');
 
   // Certificate Fields (Optional — Auto-populated on Completed)
@@ -142,13 +171,21 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     });
   }, [approvedStudents, data.courses, search, statusFilter]);
 
-  const formMonths = useMemo(
-    () => getMonthSequence(joiningDate, paidMonths, extraFutureMonths),
-    [joiningDate, paidMonths, extraFutureMonths]
-  );
+  const formMonths = useMemo(() => {
+    const currentKey = getMonthKey(new Date());
+    const keys = new Set<string>([...trackedMonths, ...paidMonths]);
+    return Array.from(keys)
+      .filter((k) => /^\d{4}-\d{2}$/.test(k))
+      .sort()
+      .map((key) => ({
+        key,
+        label: formatMonthKey(key),
+        isFuture: key > currentKey,
+      }));
+  }, [trackedMonths, paidMonths]);
 
   const formDuePreview = useMemo(() => {
-    const nowKey = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+    const nowKey = getMonthKey(new Date());
     const paidSet = new Set(paidMonths);
     const dueMonths = formMonths.filter((m) => m.key <= nowKey && !paidSet.has(m.key));
     const feeVal = Math.max(0, Number(monthlyFee) || 0);
@@ -160,22 +197,43 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     };
   }, [formMonths, paidMonths, monthlyFee]);
 
+  const courseFeePreview = useMemo(() => {
+    const total = Math.max(0, Number(totalCourseFee) || 0);
+    const paid = coursePayments.reduce((sum, p) => sum + Math.max(0, Number(p.amountPaid) || 0), 0);
+    return { total, paid, due: total - paid };
+  }, [totalCourseFee, coursePayments]);
+
   const openAddModal = () => {
     const firstCourse = data.courses[0];
+    const today = getTodayISO();
+    const nowMonthKey = getMonthKey(new Date());
     setEditingId(null);
     setFullName('');
     setContactPhone('');
     setEmail('');
     setCourseId(firstCourse?.id || '');
-    setJoiningDate(getTodayISO());
+    setJoiningDate(today);
     setStudentType('Course');
-    setAdmissionFee('');
+    // Regular fee defaults
     setAdmissionFeePaid(false);
     setAdmissionFeePaidDate(undefined);
     setMonthlyFee('');
     setPaidMonths([]);
+    setTrackedMonths([nowMonthKey]);
     setPaidMonthDates({});
-    setExtraFutureMonths(0);
+    setPickerMonth(String(new Date().getMonth() + 1).padStart(2, '0'));
+    setPickerYear(
+      PICKER_YEARS.includes(String(new Date().getFullYear()))
+        ? String(new Date().getFullYear())
+        : '2026'
+    );
+    // Course fee defaults
+    setTotalCourseFee('');
+    setCoursePayments([]);
+    setManualPayDate(today);
+    setManualPayNote('');
+    setManualPayAmount('');
+
     setStatus('Active');
     setPhotoDataUrl(undefined);
     setCertificateNo('');
@@ -187,20 +245,44 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
 
   const openEditModal = (student: Student) => {
     const stCourse = data.courses.find((c) => c.id === student.courseId);
+    const today = getTodayISO();
+    const isRegular = student.studentType === 'Regular';
+    const existingPaid = Array.isArray(student.paidMonths) ? [...student.paidMonths] : [];
+    const existingTracked =
+      Array.isArray(student.trackedMonths) && student.trackedMonths.length > 0
+        ? Array.from(new Set([...student.trackedMonths, ...existingPaid])).sort()
+        : getMonthSequence(student.admissionDate || today, existingPaid, 0).map((m) => m.key);
+
     setEditingId(student.id);
     setFullName(student.name);
     setContactPhone(student.phone);
     setEmail(student.email || '');
     setCourseId(student.courseId || data.courses[0]?.id || '');
-    setJoiningDate(student.admissionDate || getTodayISO());
-    setStudentType(student.studentType === 'Regular' ? 'Regular' : 'Course');
-    setAdmissionFee(student.admissionFee ? String(student.admissionFee) : '');
+    setJoiningDate(student.admissionDate || today);
+    setStudentType(isRegular ? 'Regular' : 'Course');
+
+    // Regular fee state
     setAdmissionFeePaid(Boolean(student.admissionFeePaid));
     setAdmissionFeePaidDate(student.admissionFeePaidDate);
     setMonthlyFee(student.monthlyFee ? String(student.monthlyFee) : '');
-    setPaidMonths(Array.isArray(student.paidMonths) ? [...student.paidMonths] : []);
+    setPaidMonths(existingPaid);
+    setTrackedMonths(existingTracked);
     setPaidMonthDates(student.paidMonthDates ? { ...student.paidMonthDates } : {});
-    setExtraFutureMonths(0);
+    setPickerMonth(String(new Date().getMonth() + 1).padStart(2, '0'));
+    setPickerYear(
+      PICKER_YEARS.includes(String(new Date().getFullYear()))
+        ? String(new Date().getFullYear())
+        : '2026'
+    );
+
+    // Course fee state
+    const resolvedTotal = Number(student.totalCourseFee ?? student.admissionFee) || 0;
+    setTotalCourseFee(resolvedTotal > 0 ? String(resolvedTotal) : '');
+    setCoursePayments(Array.isArray(student.feeHistory) ? [...student.feeHistory] : []);
+    setManualPayDate(today);
+    setManualPayNote('');
+    setManualPayAmount('');
+
     setStatus(student.courseStatus);
     setPhotoDataUrl(student.photoDataUrl);
     setCertificateNo(student.certificateNo || '');
@@ -279,12 +361,12 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     }
   };
 
-  const handleQuickDownload = async (student: Student, format: 'png' | 'pdf') => {
+  const handleQuickDownload = async (student: Student, format: 'jpg' | 'pdf') => {
     setDownloadingId(`${student.id}-${format}`);
     try {
       const course = data.courses.find((c) => c.id === student.courseId);
       const file = await exportOfficialCertificate(student, course, data.certificateConfig, format);
-      onNotify('success', 'Certificate Downloaded', file);
+      onNotify('success', 'Certificate Downloaded (300 DPI JPG)', file);
     } catch {
       onNotify('error', 'Download Failed', 'Try opening Preview Certificate and clicking Print / Save PDF.');
     } finally {
@@ -308,12 +390,61 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     });
   };
 
+  const handleAddTrackedMonth = () => {
+    const newKey = `${pickerYear}-${pickerMonth}`;
+    if (trackedMonths.includes(newKey) || paidMonths.includes(newKey)) {
+      onNotify('info', 'Month Already Added', `${formatMonthKey(newKey)} is already in the list.`);
+      return;
+    }
+    setTrackedMonths((prev) => Array.from(new Set([...prev, newKey])).sort());
+  };
+
+  const handleRemoveTrackedMonth = (key: string) => {
+    setTrackedMonths((prev) => prev.filter((k) => k !== key));
+    setPaidMonths((prev) => prev.filter((k) => k !== key));
+    setPaidMonthDates((d) => {
+      const next = { ...d };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const handleAddManualCoursePayment = () => {
+    const amount = Math.max(0, Number(manualPayAmount) || 0);
+    const note = manualPayNote.trim();
+    if (!manualPayDate || amount <= 0) {
+      onNotify(
+        'warning',
+        'Enter Payment Details',
+        'Please pick a date and enter an Amount Paid (₹) greater than 0.'
+      );
+      return;
+    }
+    const label = note || 'Course Payment';
+    const newPayment: FeePayment = {
+      id: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      receiptNo: `JIT-${Date.now().toString().slice(-5)}`,
+      monthLabel: label,
+      amountPaid: amount,
+      paidDate: manualPayDate,
+      paymentMode: 'Cash',
+      remarks: label,
+    };
+    setCoursePayments((prev) => [newPayment, ...prev].sort((a, b) => b.paidDate.localeCompare(a.paidDate)));
+    setManualPayNote('');
+    setManualPayAmount('');
+  };
+
+  const handleRemoveCoursePayment = (paymentId: string) => {
+    setCoursePayments((prev) => prev.filter((p) => p.id !== paymentId));
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedName = fullName.trim();
     const cleanedPhone = normalizePhone(contactPhone);
     const cleanedEmail = email.trim().toLowerCase();
-    const numericAdmissionFee = Math.max(0, Number(admissionFee) || 0);
+    const numericTotalCourseFee = Math.max(0, Number(totalCourseFee) || 0);
     const numericFee = Math.max(0, Number(monthlyFee) || 0);
 
     if (!cleanedName || cleanedPhone.length < 10 || !courseId || !joiningDate) {
@@ -357,12 +488,21 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       courseId,
       admissionDate: joiningDate,
       studentType,
-      admissionFee: numericAdmissionFee,
-      admissionFeePaid,
-      admissionFeePaidDate: admissionFeePaid ? admissionFeePaidDate || joiningDate || getTodayISO() : undefined,
-      monthlyFee: numericFee,
-      paidMonths,
-      paidMonthDates,
+      totalCourseFee: studentType === 'Course' ? numericTotalCourseFee : 0,
+      admissionFee: studentType === 'Course' ? numericTotalCourseFee : numericFee,
+      admissionFeePaid: studentType === 'Regular' ? admissionFeePaid : false,
+      admissionFeePaidDate:
+        studentType === 'Regular' && admissionFeePaid
+          ? admissionFeePaidDate || joiningDate || getTodayISO()
+          : undefined,
+      monthlyFee: studentType === 'Regular' ? numericFee : 0,
+      paidMonths: studentType === 'Regular' ? paidMonths : [],
+      trackedMonths:
+        studentType === 'Regular'
+          ? Array.from(new Set([...trackedMonths, ...paidMonths])).sort()
+          : [],
+      paidMonthDates: studentType === 'Regular' ? paidMonthDates : {},
+      feeHistory: studentType === 'Course' ? coursePayments : [],
       courseStatus: status,
       photoDataUrl,
       certificateNo: resolvedCertNo,
@@ -540,23 +680,57 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                         {st.email && <span className="block text-slate-500 truncate mt-0.5">{st.email}</span>}
                       </div>
                       <div>
-                        <span className="text-slate-400 block">Monthly Fees &amp; Status</span>
-                        <span className="font-mono-num font-bold text-[#1E3A8A]">
-                          {formatINR(st.monthlyFee)}/mo
-                        </span>
-                        <span className="block mt-0.5">
-                          <span className="text-emerald-700 font-semibold">
-                            {summary.paidMonthLabels.length} Paid
-                          </span>
-                          {' · '}
-                          <span
-                            className={`font-semibold ${
-                              summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'
-                            }`}
-                          >
-                            {summary.dueCount} Due
-                          </span>
-                        </span>
+                        {st.studentType === 'Course' ? (
+                          (() => {
+                            const cs = calculateCourseFeeSummary(st);
+                            return (
+                              <>
+                                <span className="text-slate-400 block">Course Fee &amp; Balance</span>
+                                <span className="font-mono-num font-bold text-[#1E3A8A]">
+                                  {formatINR(cs.totalCourseFee)} total
+                                </span>
+                                <span className="block mt-0.5">
+                                  <span className="text-emerald-700 font-semibold">
+                                    Paid {formatINR(cs.totalPaid)}
+                                  </span>
+                                  {' · '}
+                                  <span
+                                    className={`font-semibold ${
+                                      cs.dueBalance > 0 ? 'text-red-700' : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    Due {formatINR(Math.max(0, cs.dueBalance))}
+                                  </span>
+                                </span>
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <>
+                            <span className="text-slate-400 block">Monthly / Advance Fee</span>
+                            <span className="font-mono-num font-bold text-[#1E3A8A]">
+                              {formatINR(st.monthlyFee)}/mo
+                              {st.admissionFeePaid && (
+                                <span className="ml-1.5 text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">
+                                  Adv Paid
+                                </span>
+                              )}
+                            </span>
+                            <span className="block mt-0.5">
+                              <span className="text-emerald-700 font-semibold">
+                                {summary.paidMonthLabels.length} Paid
+                              </span>
+                              {' · '}
+                              <span
+                                className={`font-semibold ${
+                                  summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'
+                                }`}
+                              >
+                                {summary.dueCount} Due
+                              </span>
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -585,12 +759,12 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleQuickDownload(st, 'pdf')}
-                              disabled={downloadingId === `${st.id}-pdf`}
+                              onClick={() => handleQuickDownload(st, 'jpg')}
+                              disabled={downloadingId === `${st.id}-jpg`}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors disabled:opacity-60"
                             >
                               <Download className="w-3.5 h-3.5" />
-                              PDF
+                              JPG
                             </button>
                           </>
                         )}
@@ -631,8 +805,8 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                     <th className="py-3 px-4">Contact</th>
                     <th className="py-3 px-4">Course</th>
                     <th className="py-3 px-4">Joining Date</th>
-                    <th className="py-3 px-4 text-right">Monthly Fee</th>
-                    <th className="py-3 px-4">Paid / Due Months</th>
+                    <th className="py-3 px-4 text-right">Fee Amount</th>
+                    <th className="py-3 px-4">Paid / Due Summary</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-5 text-right">Actions</th>
                   </tr>
@@ -672,27 +846,69 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                         <td className="py-3.5 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
                           {formatReadableDate(st.admissionDate)}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono-num font-semibold text-[#1E3A8A] whitespace-nowrap">
-                          {formatINR(st.monthlyFee)}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <div className="text-xs font-semibold">
-                            <span className="text-emerald-700">
-                              {summary.paidMonthLabels.length} Paid
-                            </span>
-                            <span className="text-slate-300 mx-1.5">·</span>
-                            <span
-                              className={summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'}
-                            >
-                              {summary.dueCount} Due
-                            </span>
-                          </div>
-                          {summary.dueCount > 0 && (
-                            <p className="text-[11px] text-red-600 truncate max-w-[160px]">
-                              {summary.dueMonthLabels.join(', ')}
-                            </p>
-                          )}
-                        </td>
+                        {st.studentType === 'Course' ? (
+                          (() => {
+                            const cs = calculateCourseFeeSummary(st);
+                            return (
+                              <>
+                                <td className="py-3.5 px-4 text-right font-mono-num font-semibold text-[#1E3A8A] whitespace-nowrap">
+                                  {formatINR(cs.totalCourseFee)}
+                                  <span className="block text-[10px] font-medium text-slate-400">
+                                    Course Total
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <div className="text-xs font-semibold font-mono-num">
+                                    <span className="text-emerald-700">
+                                      Paid {formatINR(cs.totalPaid)}
+                                    </span>
+                                    <span className="text-slate-300 mx-1.5">·</span>
+                                    <span
+                                      className={
+                                        cs.dueBalance > 0 ? 'text-red-700' : 'text-emerald-700'
+                                      }
+                                    >
+                                      Due {formatINR(Math.max(0, cs.dueBalance))}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-slate-500">
+                                    {cs.payments.length}{' '}
+                                    {cs.payments.length === 1 ? 'payment' : 'payments'}
+                                  </p>
+                                </td>
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <>
+                            <td className="py-3.5 px-4 text-right font-mono-num font-semibold text-[#1E3A8A] whitespace-nowrap">
+                              {formatINR(st.monthlyFee)}
+                              <span className="block text-[10px] font-medium text-slate-400">
+                                {st.admissionFeePaid ? 'Monthly (Adv Paid)' : 'Monthly / Adv'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div className="text-xs font-semibold">
+                                <span className="text-emerald-700">
+                                  {summary.paidMonthLabels.length} Paid
+                                </span>
+                                <span className="text-slate-300 mx-1.5">·</span>
+                                <span
+                                  className={
+                                    summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'
+                                  }
+                                >
+                                  {summary.dueCount} Due
+                                </span>
+                              </div>
+                              {summary.dueCount > 0 && (
+                                <p className="text-[11px] text-red-600 truncate max-w-[160px]">
+                                  {summary.dueMonthLabels.join(', ')}
+                                </p>
+                              )}
+                            </td>
+                          </>
+                        )}
                         <td className="py-3.5 px-4">
                           <select
                             aria-label={`Change status for ${st.name}`}
@@ -729,13 +945,13 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleQuickDownload(st, 'pdf')}
-                                  disabled={downloadingId === `${st.id}-pdf`}
-                                  title="Download Certificate PDF"
+                                  onClick={() => handleQuickDownload(st, 'jpg')}
+                                  disabled={downloadingId === `${st.id}-jpg`}
+                                  title="Download Certificate (300 DPI JPG)"
                                   className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors disabled:opacity-60"
                                 >
                                   <Download className="w-3.5 h-3.5" />
-                                  PDF
+                                  JPG
                                 </button>
                               </>
                             )}
@@ -894,139 +1110,338 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                 </div>
               </div>
 
-              {/* 5. Date of Joining, Admission/Course Fees (₹), Monthly Fees (₹) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    5. Date of Joining <span className="text-red-600">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={joiningDate}
-                    onChange={(e) => setJoiningDate(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Admission / Course Fee (₹)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    value={admissionFee}
-                    onChange={(e) => setAdmissionFee(e.target.value)}
-                    placeholder="e.g. 1500"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    6. Monthly Fees (₹)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    value={monthlyFee}
-                    onChange={(e) => setMonthlyFee(e.target.value)}
-                    placeholder="e.g. 500"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
-                  />
-                </div>
-              </div>
-
-              {/* Admission Fee Paid Toggle (Auto-syncs to Profit & Loss) */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                <label className="flex items-center gap-2.5 cursor-pointer text-xs sm:text-sm font-semibold text-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={admissionFeePaid}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setAdmissionFeePaid(checked);
-                      if (checked && !admissionFeePaidDate) {
-                        setAdmissionFeePaidDate(joiningDate || getTodayISO());
-                      }
-                    }}
-                    className="w-4 h-4 accent-emerald-600 rounded"
-                  />
-                  <span>
-                    {studentType === 'Regular' ? 'Admission Fee Paid' : 'Admission / Course Fee Paid'}
-                  </span>
-                </label>
-                <span className="text-[11px] font-medium text-slate-500">
-                  Auto-syncs to <strong>Profit &amp; Loss → {studentType}</strong>
-                </span>
-              </div>
-
-              {/* 7. Payment History / Paid Months */}
-              <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-slate-700">
-                    7. Payment History / Paid Months
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setExtraFutureMonths((n) => Math.min(n + 1, 12))}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E3A8A] hover:underline"
-                  >
-                    <Plus className="w-3 h-3" />
-                    Add Advance Month
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
-                  {formMonths.map((m) => {
-                    const checked = paidMonths.includes(m.key);
-                    return (
-                      <label
-                        key={m.key}
-                        className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
-                          checked
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => togglePaidMonth(m.key)}
-                          className="w-3.5 h-3.5 accent-emerald-600 rounded"
-                        />
-                        <span className="truncate">{m.label}</span>
+              {/* 5. Date of Joining + Separate Dedicated Fee Section by Student Type */}
+              {studentType === 'Regular' ? (
+                <div className="space-y-4">
+                  {/* Regular: Date of Joining + ONE unified Monthly / Advance Fee (₹) field */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        5. Date of Joining <span className="text-red-600">*</span>
                       </label>
-                    );
-                  })}
-                </div>
+                      <input
+                        type="date"
+                        required
+                        value={joiningDate}
+                        onChange={(e) => setJoiningDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        6. Monthly / Advance Fee (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        value={monthlyFee}
+                        onChange={(e) => setMonthlyFee(e.target.value)}
+                        placeholder="e.g. 500"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                      />
+                    </div>
+                  </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 rounded-lg px-3 py-2 border border-slate-100">
-                  <span>
-                    <strong className="text-emerald-700">{formDuePreview.paidCount} Paid</strong>
-                    {' · '}
-                    <strong
-                      className={
-                        formDuePreview.dueCount > 0 ? 'text-red-700' : 'text-emerald-700'
-                      }
-                    >
-                      {formDuePreview.dueCount} Due
-                    </strong>
-                    {Number(monthlyFee) > 0 && formDuePreview.dueCount > 0 && (
-                      <span className="text-slate-500 font-mono-num">
-                        {' '}
-                        ({formatINR(formDuePreview.dueAmount)})
-                      </span>
-                    )}
-                  </span>
-                  {formDuePreview.dueLabels.length > 0 && (
-                    <span className="text-red-600 truncate max-w-[260px]">
-                      Unpaid: {formDuePreview.dueLabels.join(', ')}
+                  {/* Advance Paid at Admission Checkbox */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200">
+                    <label className="flex items-center gap-2.5 cursor-pointer text-xs sm:text-sm font-semibold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={admissionFeePaid}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setAdmissionFeePaid(checked);
+                          if (checked && !admissionFeePaidDate) {
+                            setAdmissionFeePaidDate(joiningDate || getTodayISO());
+                          }
+                        }}
+                        className="w-4 h-4 accent-emerald-600 rounded"
+                      />
+                      <span>Advance Paid at Admission</span>
+                    </label>
+                    <span className="text-[11px] font-medium text-indigo-800">
+                      Auto-syncs <strong>{formatINR(Math.max(0, Number(monthlyFee) || 0))}</strong> to{' '}
+                      <strong>Profit &amp; Loss → Regular</strong>
                     </span>
-                  )}
+                  </div>
+
+                  {/* Payment History / Paid Months with Manual Month & Year Selector */}
+                  <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-slate-700">
+                        7. Payment History / Paid Months
+                      </label>
+                      <span className="text-[11px] text-slate-500">
+                        Tick to mark Paid · × to remove chip
+                      </span>
+                    </div>
+
+                    {/* Manual Month & Year Picker + Add Month Button */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Select month"
+                        value={pickerMonth}
+                        onChange={(e) => setPickerMonth(e.target.value)}
+                        className="flex-1 min-w-[130px] px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
+                      >
+                        {MONTH_NAMES.map((name, idx) => (
+                          <option key={name} value={String(idx + 1).padStart(2, '0')}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Select year"
+                        value={pickerYear}
+                        onChange={(e) => setPickerYear(e.target.value)}
+                        className="w-24 px-3 py-2 text-xs font-mono-num font-semibold border border-slate-300 rounded-lg bg-white"
+                      >
+                        {PICKER_YEARS.map((yr) => (
+                          <option key={yr} value={yr}>
+                            {yr}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleAddTrackedMonth}
+                        className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add Month
+                      </button>
+                    </div>
+
+                    {/* Removable Month Chips */}
+                    {formMonths.length === 0 ? (
+                      <p className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-300 rounded-xl px-3.5 py-3 text-center">
+                        No months added yet. Choose a Month &amp; Year above and click &quot;+ Add Month&quot;.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
+                        {formMonths.map((m) => {
+                          const checked = paidMonths.includes(m.key);
+                          return (
+                            <div
+                              key={m.key}
+                              className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                                checked
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              <label className="flex items-center gap-1.5 min-w-0 cursor-pointer flex-1">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => togglePaidMonth(m.key)}
+                                  className="w-3.5 h-3.5 accent-emerald-600 rounded shrink-0"
+                                />
+                                <span className="truncate">{m.label}</span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveTrackedMonth(m.key)}
+                                aria-label={`Remove ${m.label}`}
+                                title={`Remove ${m.label}`}
+                                className="p-0.5 text-slate-400 hover:text-red-600 rounded shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 rounded-lg px-3 py-2 border border-slate-100">
+                      <span>
+                        <strong className="text-emerald-700">{formDuePreview.paidCount} Paid</strong>
+                        {' · '}
+                        <strong
+                          className={
+                            formDuePreview.dueCount > 0 ? 'text-red-700' : 'text-emerald-700'
+                          }
+                        >
+                          {formDuePreview.dueCount} Due
+                        </strong>
+                        {Number(monthlyFee) > 0 && formDuePreview.dueCount > 0 && (
+                          <span className="text-slate-500 font-mono-num">
+                            {' '}
+                            ({formatINR(formDuePreview.dueAmount)})
+                          </span>
+                        )}
+                      </span>
+                      {formDuePreview.dueLabels.length > 0 && (
+                        <span className="text-red-600 truncate max-w-[260px]">
+                          Unpaid: {formDuePreview.dueLabels.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                /* Course: 100% Manual Fee & Payment Control */
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        5. Date of Joining <span className="text-red-600">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={joiningDate}
+                        onChange={(e) => setJoiningDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        6. Total Course Fee (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        value={totalCourseFee}
+                        onChange={(e) => setTotalCourseFee(e.target.value)}
+                        placeholder="e.g. 6000"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Manual Payment History Section */}
+                  <div className="pt-2 border-t border-slate-100 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-slate-700">
+                        7. Manual Payment History
+                      </label>
+                      <span className="text-[11px] font-medium text-blue-800">
+                        Auto-syncs to <strong>Profit &amp; Loss → Course</strong>
+                      </span>
+                    </div>
+
+                    {/* Add Payment Form Row */}
+                    <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-xl space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <div className="sm:col-span-4">
+                          <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                            Date
+                          </label>
+                          <input
+                            type="date"
+                            value={manualPayDate}
+                            onChange={(e) => setManualPayDate(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono-num"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                            Payment Description / Note
+                          </label>
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            value={manualPayNote}
+                            onChange={(e) => setManualPayNote(e.target.value)}
+                            placeholder="e.g. Admission, 1st Installment"
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                            Amount Paid (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={manualPayAmount}
+                            onChange={(e) => setManualPayAmount(e.target.value)}
+                            placeholder="1000"
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono-num"
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAddManualCoursePayment}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add Payment
+                      </button>
+                    </div>
+
+                    {/* Live Manual Payments List */}
+                    {coursePayments.length === 0 ? (
+                      <p className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-300 rounded-xl px-3.5 py-3 text-center">
+                        No manual payments added yet. Use the row above to record any fee payment.
+                      </p>
+                    ) : (
+                      <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-white">
+                        {coursePayments.map((p) => (
+                          <div
+                            key={p.id}
+                            className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 truncate">
+                                {p.remarks || p.monthLabel || 'Course Payment'}
+                              </p>
+                              <p className="font-mono-num text-[11px] text-slate-500">
+                                {formatReadableDate(p.paidDate)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono-num font-bold text-emerald-700">
+                                {formatINR(p.amountPaid)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCoursePayment(p.id)}
+                                aria-label="Remove payment"
+                                title="Delete payment"
+                                className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Auto-Calculated Course Fee Summary Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono-num">
+                      <span>
+                        Total Course Fee:{' '}
+                        <strong className="text-[#0F172A]">
+                          {formatINR(courseFeePreview.total)}
+                        </strong>
+                      </span>
+                      <span>
+                        Total Paid:{' '}
+                        <strong className="text-emerald-700">
+                          {formatINR(courseFeePreview.paid)}
+                        </strong>
+                      </span>
+                      <span>
+                        Due Balance:{' '}
+                        <strong
+                          className={
+                            courseFeePreview.due > 0 ? 'text-red-700' : 'text-emerald-700'
+                          }
+                        >
+                          {formatINR(Math.max(0, courseFeePreview.due))}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* 8. Student Status Dropdown */}
               <div>
