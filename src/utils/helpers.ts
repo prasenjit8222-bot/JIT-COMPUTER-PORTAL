@@ -13,6 +13,29 @@ const LEGACY_DEMO_STUDENT_IDS = new Set([
   'stu-7',
 ]);
 
+function normalizeStudent(raw: Student): Student {
+  const courseStatus =
+    raw.courseStatus === 'Inactive' || raw.courseStatus === 'Completed'
+      ? raw.courseStatus
+      : 'Active';
+  const paidMonths = Array.isArray(raw.paidMonths)
+    ? Array.from(new Set(raw.paidMonths.filter((m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)))).sort()
+    : [];
+  const monthlyFee = Number.isFinite(Number(raw.monthlyFee)) ? Math.max(0, Number(raw.monthlyFee)) : 0;
+  return {
+    ...raw,
+    email: raw.email || '',
+    monthlyFee,
+    paidMonths,
+    courseStatus,
+    scheduledDays: Array.isArray(raw.scheduledDays) ? raw.scheduledDays : [],
+    attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
+    feeHistory: Array.isArray(raw.feeHistory) ? raw.feeHistory : [],
+    examHistory: Array.isArray(raw.examHistory) ? raw.examHistory : [],
+    notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
+  };
+}
+
 export function loadAppData(): AppData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -23,9 +46,9 @@ export function loadAppData(): AppData {
         try {
           const legacyParsed = JSON.parse(legacyRaw) as AppData;
           if (legacyParsed && Array.isArray(legacyParsed.students) && Array.isArray(legacyParsed.courses)) {
-            const realStudents = legacyParsed.students.filter(
-              (s) => !LEGACY_DEMO_STUDENT_IDS.has(s.id)
-            );
+            const realStudents = legacyParsed.students
+              .filter((s) => !LEGACY_DEMO_STUDENT_IDS.has(s.id))
+              .map(normalizeStudent);
             const migrated: AppData = {
               ...INITIAL_APP_DATA,
               courses: legacyParsed.courses.length > 0 ? legacyParsed.courses : INITIAL_APP_DATA.courses,
@@ -51,8 +74,12 @@ export function loadAppData(): AppData {
     }
     return {
       ...parsed,
+      students: parsed.students.map(normalizeStudent),
       instituteContact: INITIAL_APP_DATA.instituteContact,
       certificateConfig: parsed.certificateConfig || INITIAL_APP_DATA.certificateConfig,
+      globalMandatoryExamLock: Boolean(parsed.globalMandatoryExamLock),
+      globalMandatoryExamLabel:
+        parsed.globalMandatoryExamLabel || INITIAL_APP_DATA.globalMandatoryExamLabel,
     };
   } catch {
     return INITIAL_APP_DATA;
@@ -73,6 +100,141 @@ export function getTodayISO(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getMonthKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function formatMonthKey(key: string): string {
+  const parts = key.split('-');
+  if (parts.length !== 2) return key;
+  const year = parseInt(parts[0], 10);
+  const monthIdx = parseInt(parts[1], 10) - 1;
+  if (Number.isNaN(year) || Number.isNaN(monthIdx) || monthIdx < 0 || monthIdx > 11) return key;
+  const dt = new Date(year, monthIdx, 1);
+  return dt.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+}
+
+export function getNextMonthKey(key: string): string {
+  const [yStr, mStr] = key.split('-');
+  let y = parseInt(yStr, 10);
+  let m = parseInt(mStr, 10);
+  if (Number.isNaN(y) || Number.isNaN(m)) return getMonthKey(new Date());
+  m += 1;
+  if (m > 12) {
+    m = 1;
+    y += 1;
+  }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+export interface MonthOption {
+  key: string;
+  label: string;
+  isFuture: boolean;
+}
+
+/**
+ * Generates an ordered list of monthly fee periods starting from admissionDate month
+ * through current month (plus any extra paid or explicitly included advance months).
+ */
+export function getMonthSequence(
+  startDateISO: string,
+  extraPaidKeys: string[] = [],
+  extraFutureCount = 0
+): MonthOption[] {
+  const now = new Date();
+  const currentKey = getMonthKey(now);
+
+  let startKey = currentKey;
+  if (startDateISO) {
+    const parsed = new Date(`${startDateISO}T12:00:00`);
+    if (!Number.isNaN(parsed.getTime())) {
+      startKey = getMonthKey(parsed);
+    }
+  }
+
+  // Cap unreasonable far-past dates to 36 months back for UI safety
+  const minDate = new Date(now.getFullYear(), now.getMonth() - 35, 1);
+  const minKey = getMonthKey(minDate);
+  if (startKey < minKey) startKey = minKey;
+
+  let endKey = currentKey;
+  for (let i = 0; i < extraFutureCount; i += 1) {
+    endKey = getNextMonthKey(endKey);
+  }
+  if (startKey > endKey) {
+    endKey = startKey;
+  }
+
+  const keys = new Set<string>();
+  let cursor = startKey;
+  let guard = 0;
+  while (cursor <= endKey && guard < 60) {
+    keys.add(cursor);
+    cursor = getNextMonthKey(cursor);
+    guard += 1;
+  }
+
+  extraPaidKeys.forEach((k) => {
+    if (/^\d{4}-\d{2}$/.test(k)) {
+      keys.add(k);
+    }
+  });
+
+  return Array.from(keys)
+    .sort()
+    .map((key) => ({
+      key,
+      label: formatMonthKey(key),
+      isFuture: key > currentKey,
+    }));
+}
+
+export interface StudentPaymentSummary {
+  allMonths: MonthOption[];
+  paidMonthKeys: string[];
+  paidMonthLabels: string[];
+  dueMonthKeys: string[];
+  dueMonthLabels: string[];
+  dueCount: number;
+  totalPaidAmount: number;
+  totalDueAmount: number;
+}
+
+export function calculateStudentPaymentSummary(student: Student): StudentPaymentSummary {
+  const currentKey = getMonthKey(new Date());
+  const paidSet = new Set(Array.isArray(student.paidMonths) ? student.paidMonths : []);
+  const allMonths = getMonthSequence(student.admissionDate, Array.from(paidSet), 0);
+
+  const paidMonthKeys = allMonths.filter((m) => paidSet.has(m.key)).map((m) => m.key);
+  const paidMonthLabels = paidMonthKeys.map(formatMonthKey);
+
+  // Due months are unpaid months from Date of Joining up to and including the current month
+  const dueMonthKeys = allMonths
+    .filter((m) => m.key <= currentKey && !paidSet.has(m.key))
+    .map((m) => m.key);
+  const dueMonthLabels = dueMonthKeys.map(formatMonthKey);
+
+  const monthlyFee = Math.max(0, Number(student.monthlyFee) || 0);
+  return {
+    allMonths,
+    paidMonthKeys,
+    paidMonthLabels,
+    dueMonthKeys,
+    dueMonthLabels,
+    dueCount: dueMonthKeys.length,
+    totalPaidAmount: paidMonthKeys.length * monthlyFee,
+    totalDueAmount: dueMonthKeys.length * monthlyFee,
+  };
+}
+
+export function formatINR(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
+  return `₹${safe.toLocaleString('en-IN')}`;
 }
 
 export function getDayOfWeekFromDate(dateStr: string): DayOfWeek {
@@ -119,13 +281,26 @@ export function calculateAttendancePercentage(student: Student): number {
 }
 
 /**
- * Checks whether a student is locked by the 3-month mandatory exam policy.
- * Triggers if Admin explicitly flagged mandatoryExamDue OR if 90+ days have elapsed
- * since admission / last quarterly exam for an Active Approved student.
+ * Checks whether an Active Approved student is locked by the 3-month mandatory exam policy.
+ * Never locks Inactive, Completed, or Pending/Rejected students.
+ * Triggers when:
+ * 1) Global Mandatory Exam Lock is ON and the student has not cleared that global trigger, OR
+ * 2) Admin explicitly flagged mandatoryExamDue for this student, OR
+ * 3) 90+ days have elapsed since Date of Joining / last quarterly exam.
  */
-export function isStudentLockedByMandatoryExam(student: Student): boolean {
-  if (student.approvalStatus !== 'Approved' || student.courseStatus === 'Completed') {
+export function isStudentLockedByMandatoryExam(
+  student: Student,
+  globalLockEnabled = false,
+  globalTriggeredAt?: string
+): boolean {
+  if (student.approvalStatus !== 'Approved' || student.courseStatus !== 'Active') {
     return false;
+  }
+  if (
+    globalLockEnabled &&
+    (!globalTriggeredAt || student.mandatoryExamClearedGlobalAt !== globalTriggeredAt)
+  ) {
+    return true;
   }
   if (student.mandatoryExamDue) {
     return true;
@@ -174,6 +349,10 @@ export function computeStudentGrade(points: number): string {
   if (points >= 100) return 'A (First Class)';
   if (points >= 60) return 'B+ (Merit)';
   return 'B (Pass)';
+}
+
+export function normalizePhone(val: string): string {
+  return val.replace(/\D/g, '');
 }
 
 export function normalizePhoneOrEmail(val: string): string {

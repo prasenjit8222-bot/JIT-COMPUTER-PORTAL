@@ -13,7 +13,7 @@ export const FULL_DAY_NAMES: Record<DayOfWeek, string> = {
 };
 
 export type ApprovalStatus = 'Pending' | 'Approved' | 'Rejected';
-export type CourseStatus = 'Active' | 'Completed';
+export type CourseStatus = 'Active' | 'Inactive' | 'Completed';
 export type FeeStatus = 'Paid' | 'Due';
 
 export interface Course {
@@ -75,11 +75,13 @@ export interface Student {
   rollId: string;
   name: string;
   phone: string;
-  email: string;
+  email: string; // Optional — may be empty string
   courseId: string;
-  admissionDate: string; // YYYY-MM-DD
+  admissionDate: string; // Date of Joining (YYYY-MM-DD)
+  monthlyFee: number; // Monthly fee amount in ₹
+  paidMonths: string[]; // Array of YYYY-MM keys marked Paid
   approvalStatus: ApprovalStatus;
-  courseStatus: CourseStatus;
+  courseStatus: CourseStatus; // Active | Inactive | Completed
   completionDate?: string; // YYYY-MM-DD
   scheduledDays: DayOfWeek[];
   attendance: AttendanceRecord[];
@@ -92,6 +94,7 @@ export interface Student {
   mandatoryExamDue: boolean;
   mandatoryExamLabel?: string;
   lastQuarterlyExamDate?: string; // YYYY-MM-DD
+  mandatoryExamClearedGlobalAt?: string; // ISO timestamp/date matching globalMandatoryExamTriggeredAt
   notifications: NotificationItem[];
 }
 
@@ -121,6 +124,9 @@ export interface AppData {
   questions: ExamQuestion[];
   certificateConfig: CertificateConfig;
   instituteContact: InstituteContact;
+  globalMandatoryExamLock: boolean;
+  globalMandatoryExamLabel: string;
+  globalMandatoryExamTriggeredAt?: string;
 }
 
 export type AuthSession =

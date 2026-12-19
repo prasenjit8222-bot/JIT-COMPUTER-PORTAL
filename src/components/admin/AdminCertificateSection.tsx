@@ -17,7 +17,14 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
   const [draft, setDraft] = useState<CertificateConfig>(data.certificateConfig);
 
   const approvedStudents = useMemo(
-    () => data.students.filter((s) => s.approvalStatus === 'Approved'),
+    () =>
+      data.students
+        .filter((s) => s.approvalStatus === 'Approved')
+        .sort((a, b) => {
+          if (a.courseStatus === 'Completed' && b.courseStatus !== 'Completed') return -1;
+          if (a.courseStatus !== 'Completed' && b.courseStatus === 'Completed') return 1;
+          return a.name.localeCompare(b.name);
+        }),
     [data.students]
   );
 
@@ -80,14 +87,14 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
         {/* Left Configuration Form */}
         <form
           onSubmit={handleSave}
-          className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 h-fit no-print"
+          className="xl:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 h-fit no-print shadow-xs"
         >
           <div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
+            <h2 className="font-display text-lg font-bold text-[#0F172A]">
               Certificate Template Setup
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Customize the institute template. Student Name, Course, Roll ID, Date, and Grade auto-populate upon completion.
+              Customize the institute template. Generate and download certificates for any student on the right.
             </p>
           </div>
 
@@ -110,7 +117,7 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
                   }
                   className={`px-2.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
                     draft.templateMode === opt.id
-                      ? 'bg-blue-900 border-blue-900 text-white'
+                      ? 'bg-[#1E3A8A] border-[#1E3A8A] text-white'
                       : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                   }`}
                 >
@@ -251,26 +258,26 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
 
           <button
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors"
           >
             <Save className="w-4 h-4" />
             Save Certificate Template
           </button>
         </form>
 
-        {/* Right Live Auto-Populated Preview */}
-        <section className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+        {/* Right Live Auto-Populated Preview & Downloader */}
+        <section className="xl:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 no-print">
             <div className="flex items-center gap-2">
-              <Eye className="w-4 h-4 text-blue-900" />
-              <h3 className="font-display text-base font-bold text-slate-900">
-                Live Auto-Generator Preview
+              <Eye className="w-4 h-4 text-[#1E3A8A]" />
+              <h3 className="font-display text-base font-bold text-[#0F172A]">
+                Certificate Generator &amp; Downloader
               </h3>
             </div>
             {approvedStudents.length > 0 ? (
               <div className="flex items-center gap-2">
                 <label htmlFor="preview-student" className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                  Preview Student:
+                  Select Student:
                 </label>
                 <select
                   id="preview-student"
@@ -280,7 +287,7 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
                 >
                   {approvedStudents.map((st) => (
                     <option key={st.id} value={st.id}>
-                      {st.name} ({st.rollId}) — {st.courseStatus}
+                      {st.name} ({st.courseStatus})
                     </option>
                   ))}
                 </select>
@@ -303,6 +310,8 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
                 courseId: data.courses[0]?.id || '',
                 admissionDate: new Date().toISOString().slice(0, 10),
                 completionDate: new Date().toISOString().slice(0, 10),
+                monthlyFee: 0,
+                paidMonths: [],
                 approvalStatus: 'Approved',
                 courseStatus: 'Completed',
                 scheduledDays: [],
@@ -319,7 +328,7 @@ export const AdminCertificateSection: React.FC<AdminCertificateSectionProps> = (
             course={previewCourse || data.courses[0]}
             config={draft}
             showActions={Boolean(previewStudent)}
-            onActionSuccess={(msg) => onNotify('success', 'Certificate Preview', msg)}
+            onActionSuccess={(msg) => onNotify('success', 'Certificate Ready', msg)}
           />
         </section>
       </div>

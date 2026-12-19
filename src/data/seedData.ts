@@ -5,6 +5,8 @@ export const DEFAULT_CERT_BG_IMAGE = '/src/assets/images/jit_certificate_bg_1795
 export const INSTITUTE_LOGO_IMAGE = '/assets/aistudio/image_d538eeeb.png';
 
 export const INITIAL_APP_DATA: AppData = {
+  globalMandatoryExamLock: false,
+  globalMandatoryExamLabel: '3-Month Mandatory Quarterly Exam',
   instituteContact: {
     phone: '+91 8961260151',
     whatsapp: '918961260151',

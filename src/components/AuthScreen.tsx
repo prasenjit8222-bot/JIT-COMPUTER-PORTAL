@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { AppData, Student } from '../types';
 import { CAMPUS_LAB_IMAGE, INSTITUTE_LOGO_IMAGE } from '../data/seedData';
-import { buildWhatsAppHref, formatReadableDate, normalizePhoneOrEmail } from '../utils/helpers';
+import { buildWhatsAppHref, formatReadableDate, normalizePhone } from '../utils/helpers';
 
 const AUTHORIZED_ADMIN_MOBILE_ID = '8017462677';
 const SECRET_CLICK_TARGET = 5;
@@ -44,11 +44,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [activeTab, setActiveTab] = useState<AuthTab>('student_login');
   const [labImgError, setLabImgError] = useState(false);
 
-  // Student Login State
-  const [identifier, setIdentifier] = useState('');
+  // Student Login State — Contact Number only
+  const [contactNumber, setContactNumber] = useState('');
+  const [loginError, setLoginError] = useState('');
   const [statusViewStudent, setStatusViewStudent] = useState<Student | null>(null);
 
-  // New Admission Form State
+  // New Admission Form State (Email is optional)
   const [regName, setRegName] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -82,39 +83,42 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setSecretAdminModalOpen(false);
       setAdminMobileId('');
       onAdminLoginSuccess();
-      onNotify('success', 'Admin Verification Successful', 'Signed in to JIT Computer Institute Admin Console.');
+      onNotify(
+        'success',
+        'Admin Verification Successful',
+        'Signed in to JIT STUDENTS PORTAL Admin Console.'
+      );
     } else {
-      const msg = 'Invalid Admin Mobile ID. Access denied. Please enter the authorized Admin Mobile ID.';
+      const msg = 'Invalid Admin ID. Access denied. Please enter the authorized Admin ID.';
       setAdminError(msg);
-      onNotify('error', 'Admin Verification Failed', 'The entered Admin Mobile ID is not authorized.');
+      onNotify('error', 'Admin Verification Failed', 'The entered Admin ID is not authorized.');
     }
   };
 
   const handleStudentLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = normalizePhoneOrEmail(identifier);
-    if (!cleaned) {
-      onNotify('warning', 'Enter Contact Number or Email', 'Please enter your registered mobile number or email ID.');
+    const digits = normalizePhone(contactNumber);
+    if (digits.length < 10) {
+      const msg = 'Please enter your registered 10-digit Contact Number.';
+      setLoginError(msg);
+      onNotify('warning', 'Invalid Contact Number', msg);
       return;
     }
 
     const found = data.students.find((s) => {
-      const phoneMatch =
-        s.phone.replace(/\D/g, '') === cleaned.replace(/\D/g, '') &&
-        cleaned.replace(/\D/g, '').length >= 6;
-      const emailMatch = s.email.toLowerCase() === cleaned;
-      const rollMatch = s.rollId.toLowerCase() === cleaned;
-      return phoneMatch || emailMatch || rollMatch;
+      const sDigits = normalizePhone(s.phone);
+      return sDigits === digits || sDigits.endsWith(digits) || digits.endsWith(sDigits);
     });
 
     if (!found) {
-      onNotify(
-        'error',
-        'Student Record Not Found',
-        'No account matches that phone or email. Use "New Admission" to submit your registration request.'
-      );
+      const msg =
+        'No student record found for this Contact Number. Please verify your number or submit a New Admission request.';
+      setLoginError(msg);
+      onNotify('error', 'Number Not Registered', 'Contact JIT Office (+91 8961260151) or apply via New Admission.');
       return;
     }
+
+    setLoginError('');
 
     if (found.approvalStatus === 'Pending' || found.approvalStatus === 'Rejected') {
       setStatusViewStudent(found);
@@ -122,32 +126,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     onStudentLoginSuccess(found.id);
-    onNotify('success', `Welcome back, ${found.name}`, `Signed in to JIT Student Portal (${found.rollId}).`);
+    if (found.courseStatus === 'Inactive') {
+      onNotify('warning', 'Account Inactive', 'Please contact JIT Computer Training Institute for assistance.');
+    } else if (found.courseStatus === 'Completed') {
+      onNotify('success', `Congratulations, ${found.name}!`, 'Your course completion certificate is ready.');
+    } else {
+      onNotify('success', `Welcome back, ${found.name}`, 'Signed in to JIT STUDENTS PORTAL.');
+    }
   };
 
   const handleNewAdmissionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = regName.trim();
-    const cleanedPhone = regPhone.replace(/\D/g, '');
+    const cleanedPhone = normalizePhone(regPhone);
     const trimmedEmail = regEmail.trim().toLowerCase();
 
-    if (!trimmedName || cleanedPhone.length < 10 || !trimmedEmail.includes('@') || !regCourseId) {
+    if (!trimmedName || cleanedPhone.length < 10 || !regCourseId) {
       onNotify(
         'warning',
-        'Complete All Admission Fields',
-        'Please provide your full name, 10-digit contact number, valid email ID, and desired course.'
+        'Complete Required Fields',
+        'Please provide your Full Name, 10-digit Contact Number, and Course Name.'
       );
       return;
     }
 
-    const duplicate = data.students.find(
-      (s) => s.phone.replace(/\D/g, '') === cleanedPhone || s.email.toLowerCase() === trimmedEmail
-    );
+    if (trimmedEmail && !trimmedEmail.includes('@')) {
+      onNotify('warning', 'Check Email Format', 'Please enter a valid Email ID or leave the field blank.');
+      return;
+    }
+
+    const duplicate = data.students.find((s) => normalizePhone(s.phone) === cleanedPhone);
     if (duplicate) {
       onNotify(
         'info',
-        'Registration Already Exists',
-        'An admission record with this contact number or email already exists. Showing current status.'
+        'Contact Number Already Registered',
+        'An admission record with this Contact Number already exists.'
       );
       if (duplicate.approvalStatus === 'Approved') {
         onStudentLoginSuccess(duplicate.id);
@@ -171,7 +184,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     onNotify(
       'success',
       'Admission Request Submitted',
-      'Your request is now Pending Approval from JIT Computer Admin.'
+      'Your request is now awaiting approval from Jharna Institute of Technology (JIT).'
     );
   };
 
@@ -180,14 +193,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="admin-verification-title"
-      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-4"
     >
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden">
-        <div className="px-6 py-4 bg-indigo-950 text-white flex items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-[#0F172A] text-white flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
             <h2 id="admin-verification-title" className="font-display font-bold text-base">
-              Admin Verification
+              Admin Portal Login
             </h2>
           </div>
           <button
@@ -197,16 +210,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               setAdminError('');
               setAdminMobileId('');
             }}
-            aria-label="Close Admin Verification"
-            className="p-1 text-indigo-200 hover:text-white rounded-md transition-colors"
+            aria-label="Close Admin Login"
+            className="p-1 text-slate-300 hover:text-white rounded-md transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleAdminVerificationSubmit} className="p-6 space-y-4">
+          <div className="flex items-center gap-3 pb-3 border-b border-slate-100">
+            <img
+              src={INSTITUTE_LOGO_IMAGE}
+              alt="Jharna Institute of Technology (JIT) Official Logo"
+              referrerPolicy="no-referrer"
+              className="h-10 w-auto object-contain shrink-0"
+            />
+            <div>
+              <p className="font-display font-bold text-sm text-[#0F172A]">JIT STUDENTS PORTAL</p>
+              <p className="text-xs text-slate-500">Jharna Institute of Technology (JIT)</p>
+            </div>
+          </div>
+
           <p className="text-sm text-slate-600 leading-relaxed">
-            Authorized institute personnel only. Enter your registered <strong>Admin Mobile ID</strong> to unlock the JIT Admin Control Panel.
+            Authorized institute personnel only. Enter your <strong>Admin ID</strong> to open the Admin Dashboard.
           </p>
 
           <div>
@@ -214,7 +240,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               htmlFor="secret-admin-mobile-id"
               className="block text-sm font-semibold text-slate-800 mb-1.5"
             >
-              Admin Mobile ID
+              Admin ID
             </label>
             <input
               id="secret-admin-mobile-id"
@@ -227,7 +253,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 setAdminMobileId(e.target.value);
                 if (adminError) setAdminError('');
               }}
-              placeholder="Enter 10-digit Admin Mobile ID"
+              placeholder="Enter 10-digit Admin ID"
               className={`w-full px-3.5 py-2.5 text-sm font-mono-num border rounded-lg text-slate-900 placeholder:text-slate-400 ${
                 adminError ? 'border-red-500 bg-red-50/40' : 'border-slate-300 bg-white'
               }`}
@@ -258,7 +284,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-indigo-900 hover:bg-indigo-800 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors whitespace-nowrap"
             >
               <ShieldCheck className="w-4 h-4" />
               Verify &amp; Enter
@@ -273,7 +299,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   if (statusViewStudent) {
     const course = data.courses.find((c) => c.id === statusViewStudent.courseId);
     const isRejected = statusViewStudent.approvalStatus === 'Rejected';
-    const whatsappText = `Hello JIT Computer Training Institute, I submitted an admission request for ${statusViewStudent.name} (${statusViewStudent.rollId}) for ${course?.name || 'a course'}. Please review my approval status.`;
+    const whatsappText = `Hello JIT Computer Training Institute, I submitted an admission request for ${statusViewStudent.name} (${statusViewStudent.phone}) for ${course?.name || 'a course'}. Please review my approval status.`;
 
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -281,22 +307,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
             <div
               onClick={handleSecretBrandClick}
-              className="flex items-center gap-3 select-none cursor-default"
+              className="flex items-center gap-3 select-none cursor-default min-w-0"
             >
               <img
                 src={INSTITUTE_LOGO_IMAGE}
                 alt="Jharna Institute of Technology (JIT) Official Logo"
                 referrerPolicy="no-referrer"
-                className="h-11 sm:h-12 w-auto object-contain shrink-0"
+                className="h-11 w-auto object-contain shrink-0"
               />
-              <span className="font-display font-bold text-sm sm:text-base text-slate-900 tracking-tight whitespace-nowrap">
-                JHARNA INSTITUTE OF TECHNOLOGY (JIT)
-              </span>
+              <div className="min-w-0">
+                <p className="font-display font-bold text-sm sm:text-base text-[#0F172A] tracking-tight truncate">
+                  JIT STUDENTS PORTAL
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  Jharna Institute of Technology (JIT)
+                </p>
+              </div>
             </div>
             <button
               type="button"
               onClick={() => setStatusViewStudent(null)}
-              className="text-sm font-semibold text-blue-900 hover:text-blue-700 whitespace-nowrap shrink-0"
+              className="text-sm font-semibold text-[#1E3A8A] hover:text-[#0F172A] whitespace-nowrap shrink-0"
             >
               Back to Login
             </button>
@@ -313,14 +344,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {isRejected ? <XCircle className="w-6 h-6" /> : <Clock className="w-6 h-6" />}
             </div>
 
-            <h1 className="font-display text-2xl font-bold text-slate-900 tracking-tight">
-              {isRejected ? 'Admission Request Not Approved' : 'Admission Awaiting Admin Approval'}
+            <h1 className="font-display text-2xl font-bold text-[#0F172A] tracking-tight">
+              {isRejected ? 'Admission Request Not Approved' : 'Admission Awaiting Approval'}
             </h1>
 
             <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
               {isRejected
-                ? `Dear ${statusViewStudent.name}, your recent admission request could not be processed at this time. Please contact the JIT Computer office for assistance.`
-                : `Thank you for registering, ${statusViewStudent.name}. Your admission request is currently Pending Approval from JIT Computer Admin. Once approved, your full Student Dashboard, weekly schedule, and MCQ exam center will unlock automatically.`}
+                ? `Dear ${statusViewStudent.name}, your recent admission request could not be processed at this time. Please contact Jharna Institute of Technology (JIT) for assistance.`
+                : `Thank you for applying, ${statusViewStudent.name}. Your admission request is awaiting approval from JIT Admin. Once approved, you can sign in anytime using your registered Contact Number.`}
             </p>
 
             <div className="mt-6 pt-5 border-t border-slate-200 space-y-2.5 text-sm">
@@ -329,8 +360,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <span className="font-semibold text-slate-900">{statusViewStudent.name}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-slate-500">Provisional Roll ID</span>
-                <span className="font-mono-num font-semibold text-slate-900">{statusViewStudent.rollId}</span>
+                <span className="text-slate-500">Contact Number</span>
+                <span className="font-mono-num font-semibold text-slate-900">{statusViewStudent.phone}</span>
               </div>
               <div className="flex justify-between gap-4">
                 <span className="text-slate-500">Desired Course</span>
@@ -338,10 +369,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
               <div className="flex justify-between gap-4">
                 <span className="text-slate-500">Submitted On</span>
-                <span className="font-mono-num text-slate-700">{formatReadableDate(statusViewStudent.admissionDate)}</span>
+                <span className="font-mono-num text-slate-700">
+                  {formatReadableDate(statusViewStudent.admissionDate)}
+                </span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-slate-500">Current Status</span>
+                <span className="text-slate-500">Status</span>
                 <span className={`font-semibold ${isRejected ? 'text-red-700' : 'text-amber-700'}`}>
                   {isRejected ? 'Rejected' : 'Pending Approval'}
                 </span>
@@ -351,10 +384,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <div className="mt-7 flex flex-col sm:flex-row gap-3">
               <a
                 href={`tel:${data.instituteContact.phone.replace(/\s+/g, '')}`}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap"
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors whitespace-nowrap"
               >
                 <Phone className="w-4 h-4" />
-                Call JIT Admin
+                Call {data.instituteContact.phone}
               </a>
               <a
                 href={buildWhatsAppHref(data.instituteContact.whatsapp, whatsappText)}
@@ -370,7 +403,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               Email:{' '}
               <a
                 href={`mailto:${data.instituteContact.email}`}
-                className="font-mono-num font-medium text-blue-900 hover:underline"
+                className="font-mono-num font-medium text-[#1E3A8A] hover:underline"
               >
                 {data.instituteContact.email}
               </a>
@@ -385,9 +418,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Clean Top Header — ONLY Institute Brand Logo/Title + Quiet Office Contact */}
+      {/* Top Header — Institute Logo (5-Click Secret Admin Trigger) */}
       <header className="bg-white border-b border-slate-200 px-4 sm:px-8 py-4">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-8">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-6">
           <div
             onClick={handleSecretBrandClick}
             className="flex items-center gap-3 shrink-0 select-none cursor-default"
@@ -398,59 +431,69 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               referrerPolicy="no-referrer"
               className="h-11 sm:h-12 w-auto object-contain shrink-0"
             />
-            <span className="font-display font-bold text-sm sm:text-lg tracking-tight text-slate-900 whitespace-nowrap">
-              JHARNA INSTITUTE OF TECHNOLOGY (JIT)
-            </span>
+            <div>
+              <p className="font-display font-extrabold text-sm sm:text-lg tracking-tight text-[#0F172A] leading-tight">
+                JIT STUDENTS PORTAL
+              </p>
+              <p className="text-[11px] sm:text-xs font-medium text-slate-500 leading-tight">
+                Jharna Institute of Technology (JIT)
+              </p>
+            </div>
           </div>
 
-          <div className="hidden md:flex items-center gap-5 text-sm text-slate-600">
+          <div className="hidden md:flex items-center gap-4 text-sm text-slate-600">
             <a
               href={`tel:${data.instituteContact.phone.replace(/\s+/g, '')}`}
-              className="hover:text-blue-900 transition-colors whitespace-nowrap shrink-0 font-mono-num"
+              className="hover:text-[#1E3A8A] transition-colors whitespace-nowrap shrink-0 font-mono-num font-medium"
             >
               {data.instituteContact.phone}
             </a>
             <span className="text-slate-300" aria-hidden="true">·</span>
-            <span className="whitespace-nowrap shrink-0">{data.instituteContact.officeHours}</span>
+            <a
+              href={`mailto:${data.instituteContact.email}`}
+              className="hover:text-[#1E3A8A] transition-colors whitespace-nowrap shrink-0 text-xs"
+            >
+              {data.instituteContact.email}
+            </a>
           </div>
         </div>
       </header>
 
-      {/* Main 2-Column Stretched Split — Clean Institutional Hero + Student Login / New Admission */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-8 lg:py-14 flex items-center">
+      {/* Main 2-Column Layout */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-8 lg:py-12 flex items-center">
         <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          {/* Left Visual Hero Panel (Zero Student Data / Zero Stats Block) */}
-          <div className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-slate-200 bg-blue-950 min-h-[280px] sm:min-h-[340px] lg:min-h-[540px] flex flex-col justify-end">
+          {/* Left Institutional Panel */}
+          <div className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-slate-200 bg-[#0F172A] min-h-[260px] sm:min-h-[320px] lg:min-h-[520px] flex flex-col justify-end">
             {!labImgError ? (
               <img
                 src={CAMPUS_LAB_IMAGE}
-                alt="JIT Computer Training Institute modern computer laboratory"
+                alt="Jharna Institute of Technology computer laboratory"
                 referrerPolicy="no-referrer"
                 onError={() => setLabImgError(true)}
                 className="absolute inset-0 w-full h-full object-cover"
               />
             ) : (
-              <div className="absolute inset-0 bg-gradient-to-br from-blue-950 via-indigo-900 to-blue-900" />
+              <div className="absolute inset-0 bg-gradient-to-br from-[#0F172A] via-[#1E3A8A] to-[#0F172A]" />
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-slate-950/10" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0F172A]/92 via-[#0F172A]/45 to-[#0F172A]/15" />
 
             <div className="relative z-10 p-6 sm:p-8 lg:p-10 text-white space-y-3">
-              <p className="text-xs font-semibold text-emerald-300 tracking-wide">
-                ISO 9001:2015 Certified · Practical Computer Education
+              <p className="text-xs font-semibold text-emerald-300 tracking-wide uppercase">
+                Jharna Institute of Technology (JIT)
               </p>
-              <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-balance leading-tight">
-                Student Portal &amp; Admission Desk
+              <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight leading-tight">
+                JIT STUDENTS PORTAL
               </h1>
               <p className="text-sm sm:text-base text-slate-200 max-w-xl leading-relaxed">
-                Sign in with your registered Contact Number or Email ID to view weekly class days, track attendance, complete quarterly MCQ assessments, check fee receipts, and download official certificates.
+                Sign in with your registered Contact Number to view your course details, monthly fee status, paid and pending months, attempt MCQ exams, and download your completion certificate.
               </p>
             </div>
           </div>
 
-          {/* Right Student Login / New Admission Card (No Visible Admin Login) */}
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+          {/* Right Login / New Admission Card */}
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col justify-between shadow-xs">
             <div>
-              {/* Official Institute Logo Lockup (5-Click Secret Admin Trigger) */}
+              {/* Official Logo (5-Click Secret Admin Trigger) */}
               <div
                 onClick={handleSecretBrandClick}
                 className="flex flex-col items-center text-center mb-5 select-none cursor-default"
@@ -463,14 +506,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 />
               </div>
 
-              {/* 2-Tab Segmented Switcher: Student Login | New Admission */}
+              {/* 2-Tab Switcher: Student Login | New Admission */}
               <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-6">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('student_login')}
+                  onClick={() => {
+                    setActiveTab('student_login');
+                    setLoginError('');
+                  }}
                   className={`py-2.5 px-3 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
                     activeTab === 'student_login'
-                      ? 'bg-white text-blue-950 shadow-xs'
+                      ? 'bg-white text-[#0F172A] shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -481,7 +527,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   onClick={() => setActiveTab('new_admission')}
                   className={`py-2.5 px-3 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
                     activeTab === 'new_admission'
-                      ? 'bg-white text-blue-950 shadow-xs'
+                      ? 'bg-white text-[#0F172A] shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -489,49 +535,65 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </button>
               </div>
 
-              {/* TAB 1: STUDENT LOGIN */}
+              {/* TAB 1: STUDENT LOGIN (Contact Number ONLY, No Password) */}
               {activeTab === 'student_login' && (
                 <form onSubmit={handleStudentLogin} className="space-y-5">
                   <div>
-                    <h2 className="font-display text-xl font-bold text-slate-900">Student Portal Sign In</h2>
+                    <h2 className="font-display text-xl font-bold text-[#0F172A]">Student Sign In</h2>
                     <p className="text-sm text-slate-600 mt-1">
-                      Enter your registered Contact Number or Email ID to access your account.
+                      Enter your registered Contact Number to access your portal. No password required.
                     </p>
                   </div>
 
                   <div>
                     <label
-                      htmlFor="student-identifier"
-                      className="block text-sm font-medium text-slate-700 mb-1.5"
+                      htmlFor="student-contact-number"
+                      className="block text-sm font-semibold text-slate-800 mb-1.5"
                     >
-                      Contact Number or Email ID
+                      Registered Contact Number
                     </label>
                     <input
-                      id="student-identifier"
-                      type="text"
-                      value={identifier}
-                      onChange={(e) => setIdentifier(e.target.value)}
-                      placeholder="Enter registered mobile number or email"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-blue-700"
+                      id="student-contact-number"
+                      type="tel"
+                      inputMode="numeric"
+                      value={contactNumber}
+                      onChange={(e) => {
+                        setContactNumber(e.target.value);
+                        if (loginError) setLoginError('');
+                      }}
+                      placeholder="Enter 10-digit mobile number"
+                      className={`w-full px-3.5 py-2.5 text-sm font-mono-num bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] ${
+                        loginError ? 'border-red-500 bg-red-50/30' : 'border-slate-300'
+                      }`}
                     />
                   </div>
 
+                  {loginError && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2.5 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800"
+                    >
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <span>{loginError}</span>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors"
                   >
                     <LogIn className="w-4 h-4" />
-                    Access Student Portal
+                    Sign In with Contact Number
                   </button>
 
-                  <div className="pt-4 border-t border-slate-100 text-xs text-slate-600 space-y-2.5">
+                  <div className="pt-4 border-t border-slate-100 text-xs text-slate-600 space-y-2">
                     <p className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                      <span>Approved students unlock class schedules, MCQ exams, fee receipts, and certificates.</span>
+                      <span>Active students can check course info, monthly fees, paid/due months, and take MCQ exams.</span>
                     </p>
                     <p className="flex items-start gap-2">
                       <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <span>New applicants can check their Pending Approval status anytime using their contact number.</span>
+                      <span>Completed students can download their official course completion certificate directly.</span>
                     </p>
                   </div>
                 </form>
@@ -541,15 +603,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {activeTab === 'new_admission' && (
                 <form onSubmit={handleNewAdmissionSubmit} className="space-y-4">
                   <div>
-                    <h2 className="font-display text-xl font-bold text-slate-900">New Admission Request</h2>
+                    <h2 className="font-display text-xl font-bold text-[#0F172A]">New Admission Request</h2>
                     <p className="text-sm text-slate-600 mt-1">
-                      Submit your admission request below. Your portal unlocks once approved by JIT Computer Admin.
+                      Submit your details below. Once approved by Admin, sign in using your Contact Number.
                     </p>
                   </div>
 
                   <div>
                     <label htmlFor="reg-name" className="block text-sm font-medium text-slate-700 mb-1">
-                      Student Full Name
+                      Full Name <span className="text-red-600">*</span>
                     </label>
                     <input
                       id="reg-name"
@@ -565,11 +627,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
                       <label htmlFor="reg-phone" className="block text-sm font-medium text-slate-700 mb-1">
-                        Contact Number
+                        Contact Number <span className="text-red-600">*</span>
                       </label>
                       <input
                         id="reg-phone"
                         type="tel"
+                        inputMode="numeric"
                         required
                         value={regPhone}
                         onChange={(e) => setRegPhone(e.target.value)}
@@ -579,12 +642,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </div>
                     <div>
                       <label htmlFor="reg-email" className="block text-sm font-medium text-slate-700 mb-1">
-                        Email ID
+                        Email ID <span className="text-slate-400 font-normal">(Optional)</span>
                       </label>
                       <input
                         id="reg-email"
                         type="email"
-                        required
                         value={regEmail}
                         onChange={(e) => setRegEmail(e.target.value)}
                         placeholder="student@email.com"
@@ -595,7 +657,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                   <div>
                     <label htmlFor="reg-course" className="block text-sm font-medium text-slate-700 mb-1">
-                      Desired Course
+                      Course Name <span className="text-red-600">*</span>
                     </label>
                     <select
                       id="reg-course"
@@ -622,13 +684,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               )}
             </div>
 
-            {/* Quiet Institute Helpdesk Footer */}
+            {/* Institute Contact Footer */}
             <div className="mt-8 pt-5 border-t border-slate-200 text-xs text-slate-500 space-y-1.5">
-              <p className="font-semibold text-slate-700">Admissions Helpdesk</p>
+              <p className="font-semibold text-slate-700">Jharna Institute of Technology (JIT) Helpdesk</p>
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono-num">
                 <a
                   href={`tel:${data.instituteContact.phone.replace(/\s+/g, '')}`}
-                  className="text-blue-900 hover:underline font-medium"
+                  className="text-[#1E3A8A] hover:underline font-medium"
                 >
                   {data.instituteContact.phone}
                 </a>
@@ -644,7 +706,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <span className="text-slate-300" aria-hidden="true">·</span>
                 <a
                   href={`mailto:${data.instituteContact.email}`}
-                  className="text-blue-900 hover:underline font-medium"
+                  className="text-[#1E3A8A] hover:underline font-medium"
                 >
                   {data.instituteContact.email}
                 </a>

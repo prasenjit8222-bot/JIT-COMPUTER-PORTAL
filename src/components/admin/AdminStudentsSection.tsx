@@ -1,62 +1,92 @@
 import React, { useMemo, useState } from 'react';
 import {
   UserPlus,
-  CheckCircle2,
-  XCircle,
   Search,
-  Award,
-  Clock,
+  Pencil,
+  Trash2,
   X,
   Users,
+  CheckCircle2,
   AlertCircle,
+  Award,
+  Ban,
+  Plus,
 } from 'lucide-react';
-import { ALL_DAYS, AppData, DayOfWeek, Student } from '../../types';
-import { formatReadableDate, getTodayISO } from '../../utils/helpers';
+import { AppData, CourseStatus, Student } from '../../types';
+import {
+  calculateStudentPaymentSummary,
+  formatINR,
+  formatReadableDate,
+  getMonthSequence,
+  getTodayISO,
+  normalizePhone,
+} from '../../utils/helpers';
+
+export interface StudentFormPayload {
+  id?: string;
+  name: string;
+  phone: string;
+  email: string;
+  courseId: string;
+  admissionDate: string;
+  monthlyFee: number;
+  paidMonths: string[];
+  courseStatus: CourseStatus;
+}
 
 interface AdminStudentsSectionProps {
   data: AppData;
-  onApproveStudent: (studentId: string) => void;
-  onRejectStudent: (studentId: string) => void;
-  onToggleCourseStatus: (studentId: string) => void;
-  onDirectAddStudent: (payload: {
-    name: string;
-    phone: string;
-    email: string;
-    courseId: string;
-    admissionDate: string;
-    scheduledDays: DayOfWeek[];
-  }) => void;
+  onSaveStudent: (payload: StudentFormPayload) => void;
+  onSetStudentStatus: (studentId: string, status: CourseStatus) => void;
+  onDeleteStudent: (studentId: string) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', title: string, description?: string) => void;
 }
 
+const STATUS_BADGE_CLASSES: Record<CourseStatus, string> = {
+  Active: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  Inactive: 'bg-red-50 text-red-700 border-red-200',
+  Completed: 'bg-amber-50 text-amber-800 border-amber-200',
+};
+
 export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   data,
-  onApproveStudent,
-  onRejectStudent,
-  onToggleCourseStatus,
-  onDirectAddStudent,
+  onSaveStudent,
+  onSetStudentStatus,
+  onDeleteStudent,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'Approved' | 'Pending' | 'Completed'>('all');
-  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | CourseStatus>('all');
 
-  // Direct Add Student form
-  const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
+  // Add / Edit Modal State
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [fullName, setFullName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
   const [email, setEmail] = useState('');
   const [courseId, setCourseId] = useState(data.courses[0]?.id || '');
-  const [admissionDate, setAdmissionDate] = useState(getTodayISO());
-  const [scheduledDays, setScheduledDays] = useState<DayOfWeek[]>(['Mon', 'Wed', 'Fri']);
+  const [joiningDate, setJoiningDate] = useState(getTodayISO());
+  const [monthlyFee, setMonthlyFee] = useState('0');
+  const [paidMonths, setPaidMonths] = useState<string[]>([]);
+  const [extraFutureMonths, setExtraFutureMonths] = useState(0);
+  const [status, setStatus] = useState<CourseStatus>('Active');
 
-  const pendingStudents = useMemo(
-    () => data.students.filter((s) => s.approvalStatus === 'Pending'),
-    [data.students]
-  );
+  // Delete Confirmation Modal
+  const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
 
   const approvedStudents = useMemo(
     () => data.students.filter((s) => s.approvalStatus === 'Approved'),
     [data.students]
+  );
+
+  const activeCount = useMemo(
+    () => approvedStudents.filter((s) => s.courseStatus === 'Active').length,
+    [approvedStudents]
+  );
+
+  const inactiveCount = useMemo(
+    () => approvedStudents.filter((s) => s.courseStatus === 'Inactive').length,
+    [approvedStudents]
   );
 
   const completedCount = useMemo(
@@ -64,64 +94,122 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     [approvedStudents]
   );
 
-  const dueFeeCount = useMemo(
-    () => approvedStudents.filter((s) => s.feeStatus === 'Due').length,
-    [approvedStudents]
-  );
-
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return data.students.filter((s) => {
-      if (statusFilter === 'Approved' && s.approvalStatus !== 'Approved') return false;
-      if (statusFilter === 'Pending' && s.approvalStatus !== 'Pending') return false;
-      if (statusFilter === 'Completed' && s.courseStatus !== 'Completed') return false;
-
+    const qDigits = normalizePhone(q);
+    return approvedStudents.filter((s) => {
+      if (statusFilter !== 'all' && s.courseStatus !== statusFilter) return false;
       if (!q) return true;
-      const course = data.courses.find((c) => c.id === s.courseId);
+      const c = data.courses.find((item) => item.id === s.courseId);
       return (
         s.name.toLowerCase().includes(q) ||
-        s.rollId.toLowerCase().includes(q) ||
+        (qDigits.length > 0 && normalizePhone(s.phone).includes(qDigits)) ||
         s.phone.includes(q) ||
-        s.email.toLowerCase().includes(q) ||
-        (course?.name.toLowerCase().includes(q) ?? false) ||
-        (course?.code.toLowerCase().includes(q) ?? false)
+        (c?.name.toLowerCase().includes(q) ?? false) ||
+        (c?.code.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [data.students, data.courses, search, statusFilter]);
+  }, [approvedStudents, data.courses, search, statusFilter]);
 
-  const toggleDayInForm = (day: DayOfWeek) => {
-    setScheduledDays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+  const formMonths = useMemo(
+    () => getMonthSequence(joiningDate, paidMonths, extraFutureMonths),
+    [joiningDate, paidMonths, extraFutureMonths]
+  );
+
+  const formDuePreview = useMemo(() => {
+    const nowKey = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+    const paidSet = new Set(paidMonths);
+    const dueMonths = formMonths.filter((m) => m.key <= nowKey && !paidSet.has(m.key));
+    const feeVal = Math.max(0, Number(monthlyFee) || 0);
+    return {
+      paidCount: paidMonths.length,
+      dueCount: dueMonths.length,
+      dueLabels: dueMonths.map((m) => m.label),
+      dueAmount: dueMonths.length * feeVal,
+    };
+  }, [formMonths, paidMonths, monthlyFee]);
+
+  const openAddModal = () => {
+    setEditingId(null);
+    setFullName('');
+    setContactPhone('');
+    setEmail('');
+    setCourseId(data.courses[0]?.id || '');
+    setJoiningDate(getTodayISO());
+    setMonthlyFee('');
+    setPaidMonths([]);
+    setExtraFutureMonths(0);
+    setStatus('Active');
+    setModalOpen(true);
+  };
+
+  const openEditModal = (student: Student) => {
+    setEditingId(student.id);
+    setFullName(student.name);
+    setContactPhone(student.phone);
+    setEmail(student.email || '');
+    setCourseId(student.courseId || data.courses[0]?.id || '');
+    setJoiningDate(student.admissionDate || getTodayISO());
+    setMonthlyFee(student.monthlyFee ? String(student.monthlyFee) : '');
+    setPaidMonths(Array.isArray(student.paidMonths) ? [...student.paidMonths] : []);
+    setExtraFutureMonths(0);
+    setStatus(student.courseStatus);
+    setModalOpen(true);
+  };
+
+  const togglePaidMonth = (key: string) => {
+    setPaidMonths((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key].sort()
     );
   };
 
-  const handleDirectAddSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanPhone = phone.replace(/\D/g, '');
-    if (!name.trim() || cleanPhone.length < 10 || !email.trim().includes('@') || !courseId) {
+    const cleanedName = fullName.trim();
+    const cleanedPhone = normalizePhone(contactPhone);
+    const cleanedEmail = email.trim().toLowerCase();
+    const numericFee = Math.max(0, Number(monthlyFee) || 0);
+
+    if (!cleanedName || cleanedPhone.length < 10 || !courseId || !joiningDate) {
       onNotify(
         'warning',
-        'Incomplete Student Details',
-        'Please fill Name, 10-digit Contact Number, Email ID, and Course.'
+        'Complete Required Fields',
+        'Please enter Full Name, 10-digit Contact Number, Course Name, and Date of Joining.'
       );
       return;
     }
 
-    onDirectAddStudent({
-      name: name.trim(),
-      phone: cleanPhone,
-      email: email.trim().toLowerCase(),
+    if (cleanedEmail && !cleanedEmail.includes('@')) {
+      onNotify('warning', 'Invalid Email Format', 'Enter a valid Email ID or leave it blank.');
+      return;
+    }
+
+    // Prevent duplicate phone numbers on different students
+    const duplicate = data.students.find(
+      (s) => s.id !== editingId && normalizePhone(s.phone) === cleanedPhone
+    );
+    if (duplicate) {
+      onNotify(
+        'error',
+        'Contact Number Already Exists',
+        `This Contact Number is already registered to ${duplicate.name}.`
+      );
+      return;
+    }
+
+    onSaveStudent({
+      id: editingId || undefined,
+      name: cleanedName,
+      phone: cleanedPhone,
+      email: cleanedEmail,
       courseId,
-      admissionDate: admissionDate || getTodayISO(),
-      scheduledDays: scheduledDays.length > 0 ? scheduledDays : ['Mon', 'Wed', 'Fri'],
+      admissionDate: joiningDate,
+      monthlyFee: numericFee,
+      paidMonths,
+      courseStatus: status,
     });
 
-    setName('');
-    setPhone('');
-    setEmail('');
-    setAdmissionDate(getTodayISO());
-    setScheduledDays(['Mon', 'Wed', 'Fri']);
-    setAddModalOpen(false);
+    setModalOpen(false);
   };
 
   const getCourseLabel = (cId: string) => {
@@ -131,156 +219,84 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* KPI Summary Bar */}
+      {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Approved Students</span>
-            <Users className="w-4 h-4 text-blue-800" />
+            <span>Total Students</span>
+            <Users className="w-4 h-4 text-[#1E3A8A]" />
           </div>
-          <p className="font-mono-num text-2xl font-bold text-blue-950 mt-1.5">{approvedStudents.length}</p>
-          <p className="text-xs text-slate-500 mt-1">Active &amp; alumni enrolled</p>
+          <p className="font-mono-num text-2xl font-bold text-[#0F172A] mt-1.5">
+            {approvedStudents.length}
+          </p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Pending Approvals</span>
-            <Clock className="w-4 h-4 text-amber-600" />
+            <span>Active</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
-          <p className="font-mono-num text-2xl font-bold text-amber-700 mt-1.5">{pendingStudents.length}</p>
-          <p className="text-xs text-slate-500 mt-1">Awaiting admission review</p>
+          <p className="font-mono-num text-2xl font-bold text-emerald-700 mt-1.5">{activeCount}</p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Fees Currently Due</span>
-            <AlertCircle className="w-4 h-4 text-red-600" />
+            <span>Inactive</span>
+            <Ban className="w-4 h-4 text-red-600" />
           </div>
-          <p className="font-mono-num text-2xl font-bold text-red-700 mt-1.5">{dueFeeCount}</p>
-          <p className="text-xs text-slate-500 mt-1">Eligible for reminder engine</p>
+          <p className="font-mono-num text-2xl font-bold text-red-700 mt-1.5">{inactiveCount}</p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Course Completed</span>
-            <Award className="w-4 h-4 text-emerald-600" />
+            <span>Completed</span>
+            <Award className="w-4 h-4 text-amber-600" />
           </div>
-          <p className="font-mono-num text-2xl font-bold text-emerald-700 mt-1.5">{completedCount}</p>
-          <p className="text-xs text-slate-500 mt-1">Certificates unlocked</p>
+          <p className="font-mono-num text-2xl font-bold text-amber-700 mt-1.5">
+            {completedCount}
+          </p>
         </div>
       </div>
 
-      {/* PENDING ADMISSION REQUESTS QUEUE */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 sm:px-6 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
-              Pending Admission Requests ({pendingStudents.length})
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Approving unlocks the student's portal immediately. Rejecting notifies them to contact the office.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAddModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <UserPlus className="w-4 h-4" />
-            Direct Add Student
-          </button>
-        </div>
-
-        {pendingStudents.length === 0 ? (
-          <div className="px-6 py-10 text-center">
-            <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
-              <Clock className="w-5 h-5" />
-            </div>
-            <p className="font-display font-semibold text-sm text-slate-800">
-              No pending admission requests
-            </p>
-            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-              New registration requests submitted by students on the login screen will appear here for your approval.
-            </p>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {pendingStudents.map((st) => (
-              <div
-                key={st.id}
-                className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/70"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                    <p className="font-display font-bold text-slate-900">{st.name}</p>
-                    <span className="text-slate-300" aria-hidden="true">·</span>
-                    <span className="font-mono-num text-xs text-slate-600">{st.rollId}</span>
-                    <span className="text-slate-300" aria-hidden="true">·</span>
-                    <span className="text-xs font-semibold text-amber-700">Pending Approval</span>
-                  </div>
-                  <p className="text-xs text-slate-600 mt-1 break-words">
-                    {getCourseLabel(st.courseId)} · <span className="font-mono-num">{st.phone}</span> · {st.email} · Applied{' '}
-                    <span className="font-mono-num">{formatReadableDate(st.admissionDate)}</span>
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onApproveStudent(st.id)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onRejectStudent(st.id)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <XCircle className="w-4 h-4" />
-                    Reject
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* FULL STUDENT DIRECTORY & COURSE COMPLETION CONTROL */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 sm:px-6 border-b border-slate-200 flex flex-col gap-4">
+      {/* Students Details Panel */}
+      <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+        <div className="px-5 py-4 sm:px-6 border-b border-slate-200 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                Student Directory &amp; Certificate Unlock
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Mark any approved student's course as Completed to immediately unlock their auto-generated certificate.
+              <h2 className="font-display text-lg font-bold text-[#0F172A]">Students Details</h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                Add, edit, mark monthly paid fees, and control Active / Inactive / Completed access.
               </p>
             </div>
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <UserPlus className="w-4 h-4" />
+              Add Student
+            </button>
           </div>
 
-          {data.students.length > 0 && (
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+          {approvedStudents.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
               <div className="relative flex-1 max-w-sm">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search name, phone, roll..."
+                  placeholder="Search name or contact number..."
                   className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg text-slate-900"
                 />
               </div>
 
               <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
-                {(['all', 'Approved', 'Pending', 'Completed'] as const).map((tab) => (
+                {(['all', 'Active', 'Inactive', 'Completed'] as const).map((tab) => (
                   <button
                     key={tab}
                     type="button"
                     onClick={() => setStatusFilter(tab)}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       statusFilter === tab
-                        ? 'bg-white text-slate-900 shadow-xs'
+                        ? 'bg-white text-[#0F172A] shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -292,161 +308,215 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
           )}
         </div>
 
-        {data.students.length === 0 ? (
-          <div className="px-6 py-12 text-center">
-            <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-900 flex items-center justify-center mx-auto mb-3.5">
+        {approvedStudents.length === 0 ? (
+          <div className="px-6 py-14 text-center">
+            <div className="w-12 h-12 rounded-xl bg-blue-50 text-[#1E3A8A] flex items-center justify-center mx-auto mb-3.5">
               <Users className="w-6 h-6" />
             </div>
-            <h3 className="font-display text-base font-bold text-slate-900">
-              No students enrolled yet
+            <h3 className="font-display text-base font-bold text-[#0F172A]">
+              No students added yet
             </h3>
             <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-              Click &quot;+ Add Student&quot; to enroll your first student directly, or wait for new student registrations from the portal.
+              Click &quot;Add Student&quot; to create a record, or approve incoming requests in New Admission Approvals.
             </p>
             <button
               type="button"
-              onClick={() => setAddModalOpen(true)}
-              className="mt-5 inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap"
+              onClick={openAddModal}
+              className="mt-5 inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg transition-colors whitespace-nowrap"
             >
               <UserPlus className="w-4 h-4" />
-              + Add Student
+              Add First Student
             </button>
           </div>
         ) : filteredStudents.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
-            No students match your current search or filter.
+            No students match your search or status filter.
           </div>
         ) : (
           <>
-            {/* Responsive Stacked Cards (Mobile, Tablet & Narrow Desktop Previews — Zero Horizontal Overflow) */}
+            {/* Mobile & Tablet Cards */}
             <div className="xl:hidden divide-y divide-slate-100">
-              {filteredStudents.map((st: Student) => {
+              {filteredStudents.map((st) => {
                 const c = data.courses.find((item) => item.id === st.courseId);
+                const summary = calculateStudentPaymentSummary(st);
                 return (
                   <div key={st.id} className="p-4 sm:p-5 space-y-3">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="font-display font-bold text-slate-900">{st.name}</p>
+                        <p className="font-display font-bold text-[#0F172A]">{st.name}</p>
                         <p className="font-mono-num text-xs text-slate-500 mt-0.5">
-                          {st.rollId} · {c?.code || '—'} · Admitted {formatReadableDate(st.admissionDate)}
+                          {st.phone} · Joined {formatReadableDate(st.admissionDate)}
                         </p>
                       </div>
                       <span
-                        className={`text-xs font-semibold ${
-                          st.approvalStatus === 'Approved'
-                            ? 'text-emerald-700'
-                            : st.approvalStatus === 'Pending'
-                              ? 'text-amber-700'
-                              : 'text-red-700'
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                          STATUS_BADGE_CLASSES[st.courseStatus]
                         }`}
                       >
-                        {st.approvalStatus}
+                        {st.courseStatus}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600 bg-slate-50 rounded-lg p-3">
-                      <div className="min-w-0">
-                        <span className="text-slate-400 block">Contact</span>
-                        <span className="font-mono-num text-slate-800">{st.phone}</span>
-                        <span className="block text-slate-500 truncate">{st.email}</span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-slate-50 rounded-xl p-3">
+                      <div>
+                        <span className="text-slate-400 block">Course</span>
+                        <span className="font-semibold text-slate-800">
+                          {c ? `${c.code} — ${c.name}` : '—'}
+                        </span>
+                        {st.email && <span className="block text-slate-500 truncate mt-0.5">{st.email}</span>}
                       </div>
-                      <div className="min-w-0">
-                        <span className="text-slate-400 block">Schedule &amp; Exam Points</span>
-                        <span className="text-slate-800">{st.scheduledDays.join(', ') || 'No days set'}</span>
-                        <span className="block font-mono-num font-semibold text-blue-950">
-                          {st.examPoints} Exam Points
+                      <div>
+                        <span className="text-slate-400 block">Monthly Fees &amp; Status</span>
+                        <span className="font-mono-num font-bold text-[#1E3A8A]">
+                          {formatINR(st.monthlyFee)}/mo
+                        </span>
+                        <span className="block mt-0.5">
+                          <span className="text-emerald-700 font-semibold">
+                            {summary.paidMonthLabels.length} Paid
+                          </span>
+                          {' · '}
+                          <span
+                            className={`font-semibold ${
+                              summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'
+                            }`}
+                          >
+                            {summary.dueCount} Due
+                          </span>
                         </span>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end">
-                      {st.approvalStatus === 'Approved' ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <select
+                        aria-label={`Change status for ${st.name}`}
+                        value={st.courseStatus}
+                        onChange={(e) => onSetStudentStatus(st.id, e.target.value as CourseStatus)}
+                        className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-800"
+                      >
+                        <option value="Active">Active</option>
+                        <option value="Inactive">Inactive</option>
+                        <option value="Completed">Completed</option>
+                      </select>
+
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => onToggleCourseStatus(st.id)}
-                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                            st.courseStatus === 'Completed'
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                              : 'bg-white border-slate-300 text-slate-700 hover:border-blue-400 hover:text-blue-900'
-                          }`}
+                          onClick={() => openEditModal(st)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1E3A8A] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors"
                         >
-                          <Award className="w-3.5 h-3.5" />
-                          {st.courseStatus === 'Completed' ? 'Completed (Cert Live)' : 'Mark Completed'}
+                          <Pencil className="w-3.5 h-3.5" />
+                          Edit
                         </button>
-                      ) : (
-                        <span className="text-xs text-slate-400">Requires approval</span>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(st)}
+                          aria-label={`Delete ${st.name}`}
+                          className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg border border-transparent hover:border-red-200"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </div>
 
-            {/* Clean Well-Spaced Table on Wide Desktop (xl+) */}
-            <div className="hidden xl:block">
+            {/* Wide Desktop Table */}
+            <div className="hidden xl:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="py-3 px-5">Student &amp; Roll ID</th>
-                    <th className="py-3 px-4">Course</th>
+                    <th className="py-3 px-5">Student Name</th>
                     <th className="py-3 px-4">Contact</th>
+                    <th className="py-3 px-4">Course</th>
+                    <th className="py-3 px-4">Joining Date</th>
+                    <th className="py-3 px-4 text-right">Monthly Fee</th>
+                    <th className="py-3 px-4">Paid / Due Months</th>
                     <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Points</th>
-                    <th className="py-3 px-5 text-right">Certificate</th>
+                    <th className="py-3 px-5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredStudents.map((st: Student) => {
-                    const c = data.courses.find((item) => item.id === st.courseId);
+                  {filteredStudents.map((st) => {
+                    const summary = calculateStudentPaymentSummary(st);
                     return (
                       <tr key={st.id} className="hover:bg-slate-50/70">
                         <td className="py-3.5 px-5">
-                          <p className="font-semibold text-slate-900">{st.name}</p>
-                          <p className="font-mono-num text-xs text-slate-500">
-                            {st.rollId} · {formatReadableDate(st.admissionDate)}
+                          <p className="font-semibold text-[#0F172A]">{st.name}</p>
+                          {st.email && (
+                            <p className="text-xs text-slate-500 truncate max-w-[180px]">
+                              {st.email}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono-num text-slate-800 whitespace-nowrap">
+                          {st.phone}
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-700 max-w-[190px]">
+                          <p className="truncate" title={getCourseLabel(st.courseId)}>
+                            {data.courses.find((c) => c.id === st.courseId)?.code || '—'}
                           </p>
                         </td>
-                        <td className="py-3.5 px-4 text-slate-700">
-                          <p className="font-medium">{c?.code || '—'}</p>
-                          <p className="text-xs text-slate-500">{st.scheduledDays.join(', ') || 'No days set'}</p>
+                        <td className="py-3.5 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
+                          {formatReadableDate(st.admissionDate)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-num font-semibold text-[#1E3A8A] whitespace-nowrap">
+                          {formatINR(st.monthlyFee)}
                         </td>
                         <td className="py-3.5 px-4">
-                          <p className="font-mono-num text-slate-800">{st.phone}</p>
-                          <p className="text-xs text-slate-500 truncate max-w-[190px]">{st.email}</p>
+                          <div className="text-xs font-semibold">
+                            <span className="text-emerald-700">
+                              {summary.paidMonthLabels.length} Paid
+                            </span>
+                            <span className="text-slate-300 mx-1.5">·</span>
+                            <span
+                              className={summary.dueCount > 0 ? 'text-red-700' : 'text-slate-500'}
+                            >
+                              {summary.dueCount} Due
+                            </span>
+                          </div>
+                          {summary.dueCount > 0 && (
+                            <p className="text-[11px] text-red-600 truncate max-w-[160px]">
+                              {summary.dueMonthLabels.join(', ')}
+                            </p>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
-                          <span
-                            className={`text-xs font-semibold ${
-                              st.approvalStatus === 'Approved'
-                                ? 'text-emerald-700'
-                                : st.approvalStatus === 'Pending'
-                                  ? 'text-amber-700'
-                                  : 'text-red-700'
+                          <select
+                            aria-label={`Change status for ${st.name}`}
+                            value={st.courseStatus}
+                            onChange={(e) =>
+                              onSetStudentStatus(st.id, e.target.value as CourseStatus)
+                            }
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-full border cursor-pointer ${
+                              STATUS_BADGE_CLASSES[st.courseStatus]
                             }`}
                           >
-                            {st.approvalStatus}
-                          </span>
+                            <option value="Active">Active</option>
+                            <option value="Inactive">Inactive</option>
+                            <option value="Completed">Completed</option>
+                          </select>
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono-num font-semibold text-slate-900">
-                          {st.examPoints}
-                        </td>
-                        <td className="py-3.5 px-5 text-right">
-                          {st.approvalStatus === 'Approved' ? (
+                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => onToggleCourseStatus(st.id)}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                                st.courseStatus === 'Completed'
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                                  : 'bg-white border-slate-300 text-slate-700 hover:border-blue-400 hover:text-blue-900'
-                              }`}
+                              onClick={() => openEditModal(st)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#1E3A8A] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors"
                             >
-                              <Award className="w-3.5 h-3.5" />
-                              {st.courseStatus === 'Completed' ? 'Completed (Cert Live)' : 'Mark Completed'}
+                              <Pencil className="w-3.5 h-3.5" />
+                              Edit
                             </button>
-                          ) : (
-                            <span className="text-xs text-slate-400">Requires approval</span>
-                          )}
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(st)}
+                              aria-label={`Delete ${st.name}`}
+                              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -458,59 +528,71 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
         )}
       </section>
 
-      {/* DIRECT ADD NEW STUDENT MODAL (AUTO-APPROVED) */}
-      {addModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+      {/* ADD / EDIT STUDENT MODAL (Exact Requested Field Order) */}
+      {modalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div className="bg-white rounded-2xl max-w-xl w-full border border-slate-200 shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+            <div className="px-6 py-4 bg-[#0F172A] text-white flex items-center justify-between shrink-0">
               <div>
-                <h3 className="font-display font-bold text-slate-900 text-base">
-                  Direct Add New Student (Auto-Approved)
+                <h3 className="font-display font-bold text-base">
+                  {editingId ? 'Edit Student Details' : 'Add New Student'}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Immediately enrolls the student with full Student Portal access.
+                <p className="text-xs text-slate-300">
+                  Contact Number is used directly for passwordless Student Login.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setAddModalOpen(false)}
-                aria-label="Close modal"
-                className="p-1 text-slate-400 hover:text-slate-700"
+                onClick={() => setModalOpen(false)}
+                aria-label="Close student form"
+                className="p-1 text-slate-300 hover:text-white rounded-md"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleDirectAddSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
+              {/* 1. Full Name */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Student Full Name</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  1. Full Name <span className="text-red-600">*</span>
+                </label>
                 <input
                   type="text"
                   required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Aditya Raj"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Enter student full name"
                   className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
 
+              {/* 2. Contact Number & 3. Email ID (Optional) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Contact Number</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    2. Contact Number <span className="text-red-600">*</span>
+                  </label>
                   <input
                     type="tel"
+                    inputMode="numeric"
                     required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="10-digit mobile"
+                    value={contactPhone}
+                    onChange={(e) => setContactPhone(e.target.value)}
+                    placeholder="10-digit mobile number"
                     className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Email ID</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    3. Email ID <span className="text-slate-400 font-normal">(Optional)</span>
+                  </label>
                   <input
                     type="email"
-                    required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="student@email.com"
@@ -519,74 +601,194 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                 </div>
               </div>
 
+              {/* 4. Course Name */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  4. Course Name <span className="text-red-600">*</span>
+                </label>
+                <select
+                  value={courseId}
+                  onChange={(e) => setCourseId(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  {data.courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} — {c.name} ({c.duration})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 5. Date of Joining & 6. Monthly Fees (₹) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Course</label>
-                  <select
-                    value={courseId}
-                    onChange={(e) => setCourseId(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    {data.courses.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.code} — {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Admission Date</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    5. Date of Joining <span className="text-red-600">*</span>
+                  </label>
                   <input
                     type="date"
                     required
-                    value={admissionDate}
-                    onChange={(e) => setAdmissionDate(e.target.value)}
+                    value={joiningDate}
+                    onChange={(e) => setJoiningDate(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    6. Monthly Fees (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50}
+                    value={monthlyFee}
+                    onChange={(e) => setMonthlyFee(e.target.value)}
+                    placeholder="e.g. 500"
                     className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-2">
-                  Assigned Weekly Class Days (Day-Only)
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {ALL_DAYS.map((day) => {
-                    const active = scheduledDays.includes(day);
+              {/* 7. Payment History / Paid Months */}
+              <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700">
+                    7. Payment History / Paid Months
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setExtraFutureMonths((n) => Math.min(n + 1, 12))}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E3A8A] hover:underline"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add Advance Month
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
+                  {formMonths.map((m) => {
+                    const checked = paidMonths.includes(m.key);
                     return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() => toggleDayInForm(day)}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-                          active
-                            ? 'bg-blue-900 border-blue-900 text-white'
-                            : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                      <label
+                        key={m.key}
+                        className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
                         }`}
                       >
-                        {day}
-                      </button>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => togglePaidMonth(m.key)}
+                          className="w-3.5 h-3.5 accent-emerald-600 rounded"
+                        />
+                        <span className="truncate">{m.label}</span>
+                      </label>
                     );
                   })}
                 </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 rounded-lg px-3 py-2 border border-slate-100">
+                  <span>
+                    <strong className="text-emerald-700">{formDuePreview.paidCount} Paid</strong>
+                    {' · '}
+                    <strong
+                      className={
+                        formDuePreview.dueCount > 0 ? 'text-red-700' : 'text-emerald-700'
+                      }
+                    >
+                      {formDuePreview.dueCount} Due
+                    </strong>
+                    {Number(monthlyFee) > 0 && formDuePreview.dueCount > 0 && (
+                      <span className="text-slate-500 font-mono-num">
+                        {' '}
+                        ({formatINR(formDuePreview.dueAmount)})
+                      </span>
+                    )}
+                  </span>
+                  {formDuePreview.dueLabels.length > 0 && (
+                    <span className="text-red-600 truncate max-w-[260px]">
+                      Unpaid: {formDuePreview.dueLabels.join(', ')}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* 8. Student Status Dropdown */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  8. Student Status
+                </label>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as CourseStatus)}
+                  className="w-full px-3.5 py-2 text-sm font-semibold border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="Active">Active (Full read-only dashboard &amp; MCQ exams)</option>
+                  <option value="Inactive">Inactive (Blocks access with polite contact notice)</option>
+                  <option value="Completed">Completed (Shows only completion message &amp; certificate)</option>
+                </select>
               </div>
 
               <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setAddModalOpen(false)}
+                  onClick={() => setModalOpen(false)}
                   className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg"
+                  className="px-5 py-2 text-sm font-semibold text-white bg-[#1E3A8A] hover:bg-[#0F172A] rounded-lg"
                 >
-                  Add &amp; Auto-Approve
+                  {editingId ? 'Save Changes' : 'Add Student'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE CONFIRMATION MODAL */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-display font-bold text-[#0F172A]">Delete Student Record?</h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  This will permanently remove <strong>{deleteTarget.name}</strong> ({deleteTarget.phone}) from JIT STUDENTS PORTAL.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteStudent(deleteTarget.id);
+                  setDeleteTarget(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
+              >
+                Delete Student
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -4,17 +4,15 @@ import {
   AuthSession,
   CertificateConfig,
   Course,
-  DayOfWeek,
+  CourseStatus,
   ExamQuestion,
   ExamSubmission,
-  FeePayment,
   Student,
   ToastMessage,
 } from './types';
 import {
-  generateReceiptNo,
+  calculateStudentPaymentSummary,
   generateRollId,
-  getDayOfWeekFromDate,
   getTodayISO,
   loadAppData,
   saveAppData,
@@ -22,6 +20,7 @@ import {
 import { AuthScreen } from './components/AuthScreen';
 import { StudentPortal } from './components/StudentPortal';
 import { AdminPortal } from './components/AdminPortal';
+import { StudentFormPayload } from './components/admin/AdminStudentsSection';
 import { ToastContainer } from './components/ToastContainer';
 
 export default function App() {
@@ -49,7 +48,7 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // --- STUDENT REGISTRATION & EXAM ACTIONS ---
+  // --- STUDENT ADMISSION & EXAM ACTIONS ---
   const handleNewAdmissionRequest = (payload: {
     name: string;
     phone: string;
@@ -61,9 +60,11 @@ export default function App() {
       rollId: generateRollId(data.students),
       name: payload.name,
       phone: payload.phone,
-      email: payload.email,
+      email: payload.email || '',
       courseId: payload.courseId,
       admissionDate: getTodayISO(),
+      monthlyFee: 0,
+      paidMonths: [],
       approvalStatus: 'Pending',
       courseStatus: 'Active',
       scheduledDays: ['Mon', 'Wed', 'Fri'],
@@ -78,7 +79,7 @@ export default function App() {
         {
           id: `not-${Date.now()}`,
           title: 'Admission Request Received',
-          message: 'Your admission request has been submitted and awaits JIT Admin approval.',
+          message: 'Your admission request is awaiting approval from Jharna Institute of Technology (JIT).',
           date: getTodayISO(),
           type: 'notice',
           read: false,
@@ -109,6 +110,9 @@ export default function App() {
           examHistory: [submission, ...st.examHistory],
           mandatoryExamDue: unlockMandatory ? false : st.mandatoryExamDue,
           lastQuarterlyExamDate: unlockMandatory ? submission.submittedAt : st.lastQuarterlyExamDate,
+          mandatoryExamClearedGlobalAt: unlockMandatory
+            ? prev.globalMandatoryExamTriggeredAt
+            : st.mandatoryExamClearedGlobalAt,
           notifications: [
             {
               id: `not-${Date.now()}`,
@@ -125,18 +129,113 @@ export default function App() {
     }));
   };
 
-  const handleMarkNotificationsRead = (studentId: string) => {
+  // --- ADMIN STUDENT ACTIONS ---
+  const handleSaveStudent = (payload: StudentFormPayload) => {
+    const today = getTodayISO();
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        students: prev.students.map((st) => {
+          if (st.id !== payload.id) return st;
+          const updated: Student = {
+            ...st,
+            name: payload.name,
+            phone: payload.phone,
+            email: payload.email,
+            courseId: payload.courseId,
+            admissionDate: payload.admissionDate,
+            monthlyFee: payload.monthlyFee,
+            paidMonths: [...payload.paidMonths].sort(),
+            courseStatus: payload.courseStatus,
+            completionDate:
+              payload.courseStatus === 'Completed'
+                ? st.completionDate || today
+                : undefined,
+            mandatoryExamDue:
+              payload.courseStatus === 'Active' ? st.mandatoryExamDue : false,
+          };
+          const summary = calculateStudentPaymentSummary(updated);
+          updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
+          return updated;
+        }),
+      }));
+      addToast('success', `Updated ${payload.name}`, 'Student record saved.');
+      return;
+    }
+
+    const rollId = generateRollId(data.students);
+    const newStudent: Student = {
+      id: `stu-${Date.now()}`,
+      rollId,
+      name: payload.name,
+      phone: payload.phone,
+      email: payload.email,
+      courseId: payload.courseId,
+      admissionDate: payload.admissionDate,
+      monthlyFee: payload.monthlyFee,
+      paidMonths: [...payload.paidMonths].sort(),
+      approvalStatus: 'Approved',
+      courseStatus: payload.courseStatus,
+      completionDate: payload.courseStatus === 'Completed' ? today : undefined,
+      scheduledDays: ['Mon', 'Wed', 'Fri'],
+      attendance: [],
+      feeStatus: 'Due',
+      autoReminderEnabled: true,
+      feeHistory: [],
+      examPoints: 0,
+      examHistory: [],
+      mandatoryExamDue: false,
+      notifications: [],
+    };
+    const summary = calculateStudentPaymentSummary(newStudent);
+    newStudent.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
+
     setData((prev) => ({
       ...prev,
-      students: prev.students.map((st) =>
-        st.id === studentId
-          ? { ...st, notifications: st.notifications.map((n) => ({ ...n, read: true })) }
-          : st
-      ),
+      students: [newStudent, ...prev.students],
     }));
+    addToast(
+      'success',
+      `Added ${payload.name}`,
+      `Status: ${payload.courseStatus}. Student can now sign in with ${payload.phone}.`
+    );
   };
 
-  // --- ADMIN ACTIONS ---
+  const handleSetStudentStatus = (studentId: string, status: CourseStatus) => {
+    const target = data.students.find((s) => s.id === studentId);
+    const today = getTodayISO();
+    setData((prev) => ({
+      ...prev,
+      students: prev.students.map((st) => {
+        if (st.id !== studentId) return st;
+        return {
+          ...st,
+          courseStatus: status,
+          completionDate: status === 'Completed' ? st.completionDate || today : undefined,
+          mandatoryExamDue: status === 'Active' ? st.mandatoryExamDue : false,
+        };
+      }),
+    }));
+    addToast(
+      status === 'Inactive' ? 'warning' : 'success',
+      `${target?.name || 'Student'} marked ${status}`,
+      status === 'Inactive'
+        ? 'Portal access blocked with polite contact notice.'
+        : status === 'Completed'
+          ? 'Student will now see only their completion message & certificate.'
+          : 'Student dashboard access is active.'
+    );
+  };
+
+  const handleDeleteStudent = (studentId: string) => {
+    const target = data.students.find((s) => s.id === studentId);
+    setData((prev) => ({
+      ...prev,
+      students: prev.students.filter((s) => s.id !== studentId),
+    }));
+    addToast('info', `Deleted ${target?.name || 'Student'}`, 'Removed from Students Details.');
+  };
+
   const handleApproveStudent = (studentId: string) => {
     const target = data.students.find((s) => s.id === studentId);
     setData((prev) => ({
@@ -146,11 +245,12 @@ export default function App() {
           ? {
               ...st,
               approvalStatus: 'Approved',
+              courseStatus: 'Active',
               notifications: [
                 {
                   id: `not-${Date.now()}`,
-                  title: 'Admission Approved — Welcome to JIT!',
-                  message: `Your admission (${st.rollId}) has been approved by JIT Admin. Your full Student Portal is now active.`,
+                  title: 'Admission Approved',
+                  message: `Welcome to Jharna Institute of Technology (JIT)! Sign in anytime using ${st.phone}.`,
                   date: getTodayISO(),
                   type: 'notice',
                   read: false,
@@ -164,7 +264,7 @@ export default function App() {
     addToast(
       'success',
       `Approved ${target?.name || 'Student'}`,
-      'Student Portal access is now unlocked for this student.'
+      'Moved into Students Details as Active.'
     );
   };
 
@@ -179,137 +279,7 @@ export default function App() {
     addToast('warning', `Rejected ${target?.name || 'Applicant'}`, 'Admission request marked Rejected.');
   };
 
-  const handleDirectAddStudent = (payload: {
-    name: string;
-    phone: string;
-    email: string;
-    courseId: string;
-    admissionDate: string;
-    scheduledDays: DayOfWeek[];
-  }) => {
-    const rollId = generateRollId(data.students);
-    const newStudent: Student = {
-      id: `stu-${Date.now()}`,
-      rollId,
-      name: payload.name,
-      phone: payload.phone,
-      email: payload.email,
-      courseId: payload.courseId,
-      admissionDate: payload.admissionDate,
-      approvalStatus: 'Approved',
-      courseStatus: 'Active',
-      scheduledDays: payload.scheduledDays,
-      attendance: [],
-      feeStatus: 'Due',
-      autoReminderEnabled: true,
-      feeHistory: [],
-      examPoints: 0,
-      examHistory: [],
-      mandatoryExamDue: false,
-      notifications: [
-        {
-          id: `not-${Date.now()}`,
-          title: 'Welcome to JIT Computer Training Institute',
-          message: `You have been enrolled by JIT Admin with Roll ID ${rollId}. Assigned class days: ${payload.scheduledDays.join(', ')}.`,
-          date: getTodayISO(),
-          type: 'notice',
-          read: false,
-        },
-      ],
-    };
-
-    setData((prev) => ({
-      ...prev,
-      students: [newStudent, ...prev.students],
-    }));
-
-    addToast(
-      'success',
-      `Student Added (${rollId})`,
-      `${payload.name} has been auto-approved and can log in immediately.`
-    );
-  };
-
-  const handleToggleCourseStatus = (studentId: string) => {
-    const target = data.students.find((s) => s.id === studentId);
-    if (!target) return;
-    const nextStatus = target.courseStatus === 'Completed' ? 'Active' : 'Completed';
-    const today = getTodayISO();
-
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => {
-        if (st.id !== studentId) return st;
-        return {
-          ...st,
-          courseStatus: nextStatus,
-          completionDate: nextStatus === 'Completed' ? today : undefined,
-          mandatoryExamDue: nextStatus === 'Completed' ? false : st.mandatoryExamDue,
-          notifications:
-            nextStatus === 'Completed'
-              ? [
-                  {
-                    id: `not-${Date.now()}`,
-                    title: 'Course Completion Certificate Unlocked',
-                    message: `Congratulations ${st.name}! Your course is marked Completed. Download your official certificate now.`,
-                    date: today,
-                    type: 'certificate',
-                    read: false,
-                  },
-                  ...st.notifications,
-                ]
-              : st.notifications,
-        };
-      }),
-    }));
-
-    addToast(
-      'success',
-      nextStatus === 'Completed'
-        ? `Certificate Unlocked for ${target.name}`
-        : `${target.name} set back to Active`,
-      nextStatus === 'Completed'
-        ? 'Student can now view, print, and download their auto-generated certificate.'
-        : 'Course status returned to Active.'
-    );
-  };
-
-  const handleUpdateScheduledDays = (studentId: string, days: DayOfWeek[]) => {
-    const target = data.students.find((s) => s.id === studentId);
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) =>
-        st.id === studentId ? { ...st, scheduledDays: days } : st
-      ),
-    }));
-    addToast(
-      'info',
-      `Schedule Updated — ${target?.name || 'Student'}`,
-      days.length > 0 ? `Assigned days: ${days.join(', ')}` : 'All class days cleared.'
-    );
-  };
-
-  const handleMarkAttendance = (
-    studentId: string,
-    date: string,
-    status: 'Present' | 'Absent'
-  ) => {
-    const target = data.students.find((s) => s.id === studentId);
-    const day = getDayOfWeekFromDate(date);
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => {
-        if (st.id !== studentId) return st;
-        const exists = st.attendance.some((a) => a.date === date);
-        const updatedAttendance = exists
-          ? st.attendance.map((a) => (a.date === date ? { ...a, status, day } : a))
-          : [{ id: `att-${Date.now()}`, date, day, status }, ...st.attendance];
-        return { ...st, attendance: updatedAttendance };
-      }),
-    }));
-    addToast('success', `Marked ${status}`, `${target?.name || 'Student'} marked ${status} for ${date}.`);
-  };
-
+  // --- COURSES & EXAMS ACTIONS ---
   const handleSaveCourse = (course: Course, isEdit: boolean) => {
     setData((prev) => ({
       ...prev,
@@ -327,7 +297,7 @@ export default function App() {
   const handleDeleteCourse = (courseId: string) => {
     const target = data.courses.find((c) => c.id === courseId);
     if (data.courses.length <= 1) {
-      addToast('warning', 'Cannot Delete Last Course', 'Keep at least one active course in the institute catalog.');
+      addToast('warning', 'Cannot Delete Last Course', 'Keep at least one course in the catalog.');
       return;
     }
     setData((prev) => ({
@@ -335,7 +305,7 @@ export default function App() {
       courses: prev.courses.filter((c) => c.id !== courseId),
       questions: prev.questions.filter((q) => q.courseId !== courseId),
     }));
-    addToast('info', `Deleted ${target?.name || 'Course'}`, 'Removed from institute course catalog.');
+    addToast('info', `Deleted ${target?.name || 'Course'}`, 'Removed from Courses Catalog.');
   };
 
   const handleAddQuestion = (question: Omit<ExamQuestion, 'id'>) => {
@@ -344,7 +314,7 @@ export default function App() {
       ...prev,
       questions: [...prev.questions, newQ],
     }));
-    addToast('success', 'MCQ Question Added', 'Now active in student quizzes and 3-month mandatory exams.');
+    addToast('success', 'MCQ Question Added', 'Now live in student exams.');
   };
 
   const handleDeleteQuestion = (questionId: string) => {
@@ -352,7 +322,33 @@ export default function App() {
       ...prev,
       questions: prev.questions.filter((q) => q.id !== questionId),
     }));
-    addToast('info', 'Question Removed', 'Deleted from course MCQ bank.');
+    addToast('info', 'Question Removed', 'Deleted from MCQ bank.');
+  };
+
+  const handleToggleGlobalMandatoryLock = (enabled: boolean, label: string) => {
+    const triggerStamp = enabled ? new Date().toISOString() : undefined;
+    setData((prev) => ({
+      ...prev,
+      globalMandatoryExamLock: enabled,
+      globalMandatoryExamLabel: label,
+      globalMandatoryExamTriggeredAt: triggerStamp,
+      students: prev.students.map((st) => {
+        if (st.approvalStatus !== 'Approved' || st.courseStatus !== 'Active') return st;
+        return {
+          ...st,
+          mandatoryExamDue: enabled,
+          mandatoryExamLabel: enabled ? label : st.mandatoryExamLabel,
+          lastQuarterlyExamDate: enabled ? st.lastQuarterlyExamDate : getTodayISO(),
+        };
+      }),
+    }));
+    addToast(
+      enabled ? 'warning' : 'success',
+      enabled ? 'Global Mandatory Exam Lock ON' : 'Global Mandatory Exam Lock OFF',
+      enabled
+        ? 'All Active students must complete the MCQ exam before viewing their dashboard.'
+        : 'Global lock disabled. Active students can access their portal normally.'
+    );
   };
 
   const handleTriggerMandatoryExamForCourse = (courseId: string, label: string) => {
@@ -371,17 +367,6 @@ export default function App() {
             ...st,
             mandatoryExamDue: true,
             mandatoryExamLabel: label,
-            notifications: [
-              {
-                id: `not-${Date.now()}-${st.id}`,
-                title: 'Quarterly Mandatory Exam Assigned',
-                message: `${label} is now active. Please complete the in-app MCQ exam to unlock your dashboard.`,
-                date: getTodayISO(),
-                type: 'exam',
-                read: false,
-              },
-              ...st.notifications,
-            ],
           };
         }
         return st;
@@ -391,11 +376,11 @@ export default function App() {
     addToast(
       affected > 0 ? 'success' : 'info',
       affected > 0
-        ? `Mandatory Exam Triggered (${affected} Student${affected === 1 ? '' : 's'})`
+        ? `Locked ${affected} Active Student${affected === 1 ? '' : 's'}`
         : 'No Active Students in Course',
       affected > 0
-        ? `Locked active ${course?.code || ''} portals until they complete "${label}".`
-        : `No active approved students are currently enrolled in ${course?.name || 'this course'}.`
+        ? `Mandatory exam assigned for ${course?.code || 'course'}.`
+        : `No Active students are currently enrolled in ${course?.name || 'this course'}.`
     );
   };
 
@@ -408,157 +393,20 @@ export default function App() {
         return {
           ...st,
           mandatoryExamDue: lock,
-          mandatoryExamLabel: lock ? label || '3-Month Mandatory Quarterly Exam' : st.mandatoryExamLabel,
+          mandatoryExamLabel: lock ? label || prev.globalMandatoryExamLabel : st.mandatoryExamLabel,
           lastQuarterlyExamDate: lock ? st.lastQuarterlyExamDate : getTodayISO(),
+          mandatoryExamClearedGlobalAt: lock
+            ? undefined
+            : prev.globalMandatoryExamTriggeredAt,
         };
       }),
     }));
     addToast(
       lock ? 'warning' : 'success',
-      lock ? `Mandatory Lock Enabled — ${target?.name}` : `Lock Cleared — ${target?.name}`,
+      lock ? `Mandatory Lock ON — ${target?.name}` : `Lock Cleared — ${target?.name}`,
       lock
-        ? 'Student must complete their MCQ test on next login.'
-        : 'Student dashboard access restored.'
-    );
-  };
-
-  const handleToggleFeeStatus = (studentId: string) => {
-    const target = data.students.find((s) => s.id === studentId);
-    if (!target) return;
-    const nextFeeStatus = target.feeStatus === 'Paid' ? 'Due' : 'Paid';
-
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) =>
-        st.id === studentId ? { ...st, feeStatus: nextFeeStatus } : st
-      ),
-    }));
-
-    addToast(
-      nextFeeStatus === 'Paid' ? 'success' : 'warning',
-      `${target.name} Marked ${nextFeeStatus}`,
-      nextFeeStatus === 'Paid'
-        ? 'Smart Auto-Stop activated — student removed from Due Reminders.'
-        : 'Student added to Due Fee Reminders if Auto-Reminder is ON.'
-    );
-  };
-
-  const handleToggleAutoReminder = (studentId: string) => {
-    const target = data.students.find((s) => s.id === studentId);
-    if (!target) return;
-    const nextVal = !target.autoReminderEnabled;
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) =>
-        st.id === studentId ? { ...st, autoReminderEnabled: nextVal } : st
-      ),
-    }));
-    addToast(
-      'info',
-      `Auto-Reminder ${nextVal ? 'ON' : 'OFF'} — ${target.name}`,
-      nextVal
-        ? 'Student will appear in Due Reminders after the 10th of the month.'
-        : 'Reminders paused for this student.'
-    );
-  };
-
-  const handleRecordPayment = (
-    studentId: string,
-    payment: Omit<FeePayment, 'id' | 'receiptNo'>
-  ) => {
-    const target = data.students.find((s) => s.id === studentId);
-    const receiptNo = generateReceiptNo(data.students);
-    const newPayment: FeePayment = {
-      ...payment,
-      id: `fee-${Date.now()}`,
-      receiptNo,
-    };
-
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => {
-        if (st.id !== studentId) return st;
-        return {
-          ...st,
-          feeStatus: 'Paid',
-          feeHistory: [newPayment, ...st.feeHistory],
-          notifications: [
-            {
-              id: `not-${Date.now()}`,
-              title: `Fee Receipt Issued (${receiptNo})`,
-              message: `Payment of ₹${payment.amountPaid.toLocaleString('en-IN')} for ${payment.monthLabel} via ${payment.paymentMode} has been marked Paid.`,
-              date: payment.paidDate,
-              type: 'fee',
-              read: false,
-            },
-            ...st.notifications,
-          ],
-        };
-      }),
-    }));
-
-    addToast(
-      'success',
-      `Receipt ${receiptNo} Issued`,
-      `${target?.name || 'Student'} marked Paid & SMS reminders auto-stopped.`
-    );
-  };
-
-  const handleLogSmsReminder = (studentId: string) => {
-    const target = data.students.find((s) => s.id === studentId);
-    const stamp = new Date().toLocaleString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) =>
-        st.id === studentId ? { ...st, lastReminderSentAt: stamp } : st
-      ),
-    }));
-    addToast(
-      'success',
-      `SIM SMS App Opened for ${target?.name || 'Student'}`,
-      `Pre-filled respectful fee reminder ready to send to ${target?.phone || ''}.`
-    );
-  };
-
-  const handleSendInAppFeeAlert = (studentId: string, message: string) => {
-    const target = data.students.find((s) => s.id === studentId);
-    const stamp = new Date().toLocaleString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) =>
-        st.id === studentId
-          ? {
-              ...st,
-              lastReminderSentAt: stamp,
-              notifications: [
-                {
-                  id: `not-${Date.now()}`,
-                  title: 'Gentle Fee Reminder — JIT Accounts',
-                  message,
-                  date: getTodayISO(),
-                  type: 'fee',
-                  read: false,
-                },
-                ...st.notifications,
-              ],
-            }
-          : st
-      ),
-    }));
-    addToast(
-      'success',
-      `In-App Alert Sent to ${target?.name || 'Student'}`,
-      'Alert is now live inside their Student Portal notification bell.'
+        ? 'Student must complete their MCQ exam on next login.'
+        : 'Student dashboard unlocked.'
     );
   };
 
@@ -567,7 +415,7 @@ export default function App() {
     addToast(
       'success',
       'Certificate Template Saved',
-      'All completed student certificates now reflect your updated design.'
+      'Updated template is now active for all certificate downloads.'
     );
   };
 
@@ -583,25 +431,20 @@ export default function App() {
           data={data}
           onLogout={() => {
             setSession({ role: 'guest' });
-            addToast('info', 'Signed Out', 'You have exited the JIT Admin Console.');
+            addToast('info', 'Signed Out', 'Exited Admin Dashboard.');
           }}
+          onSaveStudent={handleSaveStudent}
+          onSetStudentStatus={handleSetStudentStatus}
+          onDeleteStudent={handleDeleteStudent}
           onApproveStudent={handleApproveStudent}
           onRejectStudent={handleRejectStudent}
-          onToggleCourseStatus={handleToggleCourseStatus}
-          onDirectAddStudent={handleDirectAddStudent}
-          onUpdateScheduledDays={handleUpdateScheduledDays}
-          onMarkAttendance={handleMarkAttendance}
           onSaveCourse={handleSaveCourse}
           onDeleteCourse={handleDeleteCourse}
           onAddQuestion={handleAddQuestion}
           onDeleteQuestion={handleDeleteQuestion}
           onTriggerMandatoryExamForCourse={handleTriggerMandatoryExamForCourse}
+          onToggleGlobalMandatoryLock={handleToggleGlobalMandatoryLock}
           onToggleStudentMandatoryLock={handleToggleStudentMandatoryLock}
-          onToggleFeeStatus={handleToggleFeeStatus}
-          onToggleAutoReminder={handleToggleAutoReminder}
-          onRecordPayment={handleRecordPayment}
-          onLogSmsReminder={handleLogSmsReminder}
-          onSendInAppFeeAlert={handleSendInAppFeeAlert}
           onUpdateCertificateConfig={handleUpdateCertificateConfig}
           onNotify={addToast}
         />
@@ -611,10 +454,9 @@ export default function App() {
           student={activeStudent}
           onLogout={() => {
             setSession({ role: 'guest' });
-            addToast('info', 'Signed Out', 'Returned to JIT Computer Training Institute Login.');
+            addToast('info', 'Signed Out', 'Returned to JIT STUDENTS PORTAL login.');
           }}
           onSubmitExam={handleSubmitExam}
-          onMarkNotificationsRead={handleMarkNotificationsRead}
           onNotify={addToast}
         />
       ) : (
