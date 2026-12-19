@@ -15,12 +15,15 @@ import {
 import {
   BackupStats,
   calculateStudentPaymentSummary,
+  clearDeletedStudentIds,
   generateNextCertificateNo,
   generateRollId,
   getShortGradeFromPoints,
   getTodayISO,
   loadAppData,
   normalizeStudent,
+  purgeStudentFromAllLocalCaches,
+  readDeletedStudentIds,
   removeStudentIncomeEntries,
   saveAppData,
   syncStudentIncomeEntries,
@@ -34,14 +37,11 @@ import {
   pushFullDataToCloud,
   saveCourseToCloud,
   saveIncomeToCloud,
-  saveMultipleIncomeToCloud,
-  saveMultipleSpendToCloud,
   saveMultipleStudentsToCloud,
   saveQuestionToCloud,
   saveSettingsToCloud,
   saveSpendToCloud,
   saveStudentToCloud,
-  seedCloudIfEmpty,
   subscribeToInstituteData,
   syncStudentIncomeDeltaToCloud,
 } from './services/firestoreSync';
@@ -62,143 +62,93 @@ export default function App() {
   const [data, setData] = useState<AppData>(() => loadAppData());
   const dataRef = useRef<AppData>(data);
   const allowEmptySaveRef = useRef(false);
+  const hasMutatedRef = useRef(false);
   const [session, setSession] = useState<AuthSession>({ role: 'guest' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   useEffect(() => {
     dataRef.current = data;
+    // Never write back to localStorage automatically on initial read-only mount
+    if (!hasMutatedRef.current) return;
     saveAppData(data, allowEmptySaveRef.current);
     if (allowEmptySaveRef.current) {
       allowEmptySaveRef.current = false;
     }
   }, [data]);
 
-  // Cross-device Firebase Firestore sync with strict anti-data-loss local fallback
+  // Strictly READ-ONLY Firebase Firestore subscription on mount/reload:
+  // Never seeds, resets, overwrites, or auto-edits any document on load.
+  // Writes occur ONLY when Admin explicitly saves, toggles status/payment, restores backup, or confirms delete.
   useEffect(() => {
-    let cancelled = false;
-    let unsubscribe: (() => void) | null = null;
-    let studentsHydrated = false;
-    let incomeHydrated = false;
-    let spendHydrated = false;
+    const unsubscribe = subscribeToInstituteData({
+      onStudents: (cloudStudents) => {
+        const deletedIds = readDeletedStudentIds();
+        const filteredCloud = cloudStudents
+          .map(normalizeStudent)
+          .filter((s) => !deletedIds.has(s.id));
 
-    const initCloudSync = async () => {
-      try {
-        await seedCloudIfEmpty(dataRef.current);
-      } catch {
-        // Offline or unreachable — continue attaching listeners / local cache
-      }
-      if (cancelled) return;
-
-      unsubscribe = subscribeToInstituteData({
-        onStudents: (cloudStudents) => {
-          const normalizedCloud = cloudStudents.map(normalizeStudent);
-          const localStudents = dataRef.current.students;
-
-          if (!studentsHydrated) {
-            studentsHydrated = true;
-            // NEVER let an empty cloud snapshot wipe existing local students!
-            if (normalizedCloud.length === 0 && localStudents.length > 0) {
-              fireCloud(saveMultipleStudentsToCloud(localStudents));
-              return;
-            }
-            // Merge any local-only students missing from cloud and upload them safely once
-            const cloudIds = new Set(normalizedCloud.map((s) => s.id));
-            const localOnly = localStudents.filter((s) => !cloudIds.has(s.id));
-            if (localOnly.length > 0) {
-              fireCloud(saveMultipleStudentsToCloud(localOnly));
-            }
-            const merged = [...localOnly, ...normalizedCloud].sort((a, b) =>
-              b.id.localeCompare(a.id)
-            );
-            setData((prev) => ({ ...prev, students: merged }));
-            return;
-          }
-
-          // After initial hydration, ignore unexpected empty snapshot when local holds records
-          if (normalizedCloud.length === 0 && localStudents.length > 0 && !allowEmptySaveRef.current) {
-            return;
-          }
-          const sorted = normalizedCloud.sort((a, b) => b.id.localeCompare(a.id));
-          setData((prev) => ({ ...prev, students: sorted }));
-        },
-        onCourses: (cloudCourses) => {
-          if (cloudCourses.length === 0) return;
-          setData((prev) => ({ ...prev, courses: cloudCourses }));
-        },
-        onQuestions: (cloudQuestions) => {
-          if (cloudQuestions.length === 0 && dataRef.current.questions.length > 0) return;
-          setData((prev) => ({ ...prev, questions: cloudQuestions }));
-        },
-        onIncomeEntries: (cloudIncome) => {
-          const localIncome = dataRef.current.incomeEntries;
-          if (!incomeHydrated) {
-            incomeHydrated = true;
-            if (cloudIncome.length === 0 && localIncome.length > 0) {
-              fireCloud(saveMultipleIncomeToCloud(localIncome));
-              return;
-            }
-            const cloudIds = new Set(cloudIncome.map((e) => e.id));
-            const localOnly = localIncome.filter((e) => !cloudIds.has(e.id));
-            if (localOnly.length > 0) {
-              fireCloud(saveMultipleIncomeToCloud(localOnly));
-            }
-            const merged = [...localOnly, ...cloudIncome].sort((a, b) =>
-              b.date.localeCompare(a.date)
-            );
-            setData((prev) => ({ ...prev, incomeEntries: merged }));
-            return;
-          }
-          const sorted = [...cloudIncome].sort((a, b) => b.date.localeCompare(a.date));
-          setData((prev) => ({ ...prev, incomeEntries: sorted }));
-        },
-        onSpendEntries: (cloudSpend) => {
-          const localSpend = dataRef.current.spendEntries;
-          if (!spendHydrated) {
-            spendHydrated = true;
-            if (cloudSpend.length === 0 && localSpend.length > 0) {
-              fireCloud(saveMultipleSpendToCloud(localSpend));
-              return;
-            }
-            const cloudIds = new Set(cloudSpend.map((s) => s.id));
-            const localOnly = localSpend.filter((s) => !cloudIds.has(s.id));
-            if (localOnly.length > 0) {
-              fireCloud(saveMultipleSpendToCloud(localOnly));
-            }
-            const merged = [...localOnly, ...cloudSpend].sort((a, b) =>
-              b.date.localeCompare(a.date)
-            );
-            setData((prev) => ({ ...prev, spendEntries: merged }));
-            return;
-          }
-          const sorted = [...cloudSpend].sort((a, b) => b.date.localeCompare(a.date));
-          setData((prev) => ({ ...prev, spendEntries: sorted }));
-        },
-        onSettings: (settings) => {
-          setData((prev) => ({
-            ...prev,
-            certificateConfig: {
-              ...prev.certificateConfig,
-              ...settings.certificateConfig,
-              templateMode: 'official_jit',
-              customBackgroundDataUrl: undefined,
-            },
-            globalMandatoryExamLock: Boolean(settings.globalMandatoryExamLock),
-            globalMandatoryExamLabel:
-              settings.globalMandatoryExamLabel || prev.globalMandatoryExamLabel,
-            globalMandatoryExamTriggeredAt: settings.globalMandatoryExamTriggeredAt,
-          }));
-        },
-        onError: () => {
-          // Structured error already logged; app continues using cached localStorage data
-        },
-      });
-    };
-
-    void initCloudSync();
+        // If Firestore returns empty while local cache holds real records (offline/fresh setup),
+        // preserve cached records instead of clearing the screen to 0.
+        if (filteredCloud.length === 0 && dataRef.current.students.length > 0 && !allowEmptySaveRef.current) {
+          return;
+        }
+        const sorted = filteredCloud.sort((a, b) => b.id.localeCompare(a.id));
+        if (sorted.length > 0) {
+          hasMutatedRef.current = true;
+        }
+        setData((prev) => ({ ...prev, students: sorted }));
+      },
+      onCourses: (cloudCourses) => {
+        if (cloudCourses.length === 0) return;
+        hasMutatedRef.current = true;
+        setData((prev) => ({ ...prev, courses: cloudCourses }));
+      },
+      onQuestions: (cloudQuestions) => {
+        if (cloudQuestions.length === 0 && dataRef.current.questions.length > 0) return;
+        if (cloudQuestions.length > 0) {
+          hasMutatedRef.current = true;
+        }
+        setData((prev) => ({ ...prev, questions: cloudQuestions }));
+      },
+      onIncomeEntries: (cloudIncome) => {
+        if (cloudIncome.length === 0 && dataRef.current.incomeEntries.length > 0) return;
+        const sorted = [...cloudIncome].sort((a, b) => b.date.localeCompare(a.date));
+        if (sorted.length > 0) {
+          hasMutatedRef.current = true;
+        }
+        setData((prev) => ({ ...prev, incomeEntries: sorted }));
+      },
+      onSpendEntries: (cloudSpend) => {
+        if (cloudSpend.length === 0 && dataRef.current.spendEntries.length > 0) return;
+        const sorted = [...cloudSpend].sort((a, b) => b.date.localeCompare(a.date));
+        if (sorted.length > 0) {
+          hasMutatedRef.current = true;
+        }
+        setData((prev) => ({ ...prev, spendEntries: sorted }));
+      },
+      onSettings: (settings) => {
+        hasMutatedRef.current = true;
+        setData((prev) => ({
+          ...prev,
+          certificateConfig: {
+            ...prev.certificateConfig,
+            ...settings.certificateConfig,
+            templateMode: 'official_jit',
+            customBackgroundDataUrl: undefined,
+          },
+          globalMandatoryExamLock: Boolean(settings.globalMandatoryExamLock),
+          globalMandatoryExamLabel:
+            settings.globalMandatoryExamLabel || prev.globalMandatoryExamLabel,
+          globalMandatoryExamTriggeredAt: settings.globalMandatoryExamTriggeredAt,
+        }));
+      },
+      onError: () => {
+        // Firestore temporarily offline/unreachable — keep cached localStorage data intact
+      },
+    });
 
     return () => {
-      cancelled = true;
-      unsubscribe?.();
+      unsubscribe();
     };
   }, []);
 
@@ -224,6 +174,7 @@ export default function App() {
     email: string;
     courseId: string;
   }): Student => {
+    hasMutatedRef.current = true;
     const newStudent: Student = {
       id: `stu-${Date.now()}`,
       rollId: generateRollId(dataRef.current.students),
@@ -281,6 +232,7 @@ export default function App() {
     const currentData = dataRef.current;
     const existing = currentData.students.find((s) => s.id === studentId);
     if (!existing) return;
+    hasMutatedRef.current = true;
 
     const updatedStudent: Student = {
       ...existing,
@@ -313,6 +265,7 @@ export default function App() {
 
   // --- ADMIN STUDENT ACTIONS ---
   const handleSaveStudent = (payload: StudentFormPayload) => {
+    hasMutatedRef.current = true;
     const today = getTodayISO();
     const currentYear = String(new Date().getFullYear());
     const currentData = dataRef.current;
@@ -476,6 +429,7 @@ export default function App() {
     const currentData = dataRef.current;
     const target = currentData.students.find((s) => s.id === studentId);
     if (!target) return;
+    hasMutatedRef.current = true;
     const targetCourse = currentData.courses.find((c) => c.id === target.courseId);
     const today = getTodayISO();
     const currentYear = String(new Date().getFullYear());
@@ -522,6 +476,7 @@ export default function App() {
   };
 
   const handleDeleteStudent = (studentId: string) => {
+    hasMutatedRef.current = true;
     const currentData = dataRef.current;
     const target = currentData.students.find((s) => s.id === studentId);
     const prevIncome = currentData.incomeEntries;
@@ -531,18 +486,27 @@ export default function App() {
       allowEmptySaveRef.current = true;
     }
 
+    // Immediately purge from all local caches + record tombstone so deleted student never reappears
+    purgeStudentFromAllLocalCaches(studentId);
     setData((prev) => ({
       ...prev,
       students: prev.students.filter((s) => s.id !== studentId),
       incomeEntries: nextIncome,
     }));
+    // Immediately remove student from Firestore (unrelated manual expenses & Cyber Café income remain untouched)
     fireCloud(deleteStudentFromCloud(studentId));
     fireCloud(syncStudentIncomeDeltaToCloud(studentId, prevIncome, nextIncome));
 
-    addToast('info', `Deleted ${target?.name || 'Student'}`, 'Removed from Students Details & Profit/Loss ledger.');
+    addToast(
+      'info',
+      `Deleted ${target?.name || 'Student'}`,
+      'Permanently removed from Firebase Firestore and local storage.'
+    );
   };
 
   const handleRestoreBackup = (restoredData: AppData, stats: BackupStats) => {
+    hasMutatedRef.current = true;
+    clearDeletedStudentIds(restoredData.students.map((s) => s.id));
     if (restoredData.students.length === 0) {
       allowEmptySaveRef.current = true;
     }
@@ -560,6 +524,7 @@ export default function App() {
     const currentData = dataRef.current;
     const target = currentData.students.find((s) => s.id === studentId);
     if (!target) return;
+    hasMutatedRef.current = true;
 
     const approved: Student = {
       ...target,
@@ -599,6 +564,7 @@ export default function App() {
   const handleRejectStudent = (studentId: string) => {
     const target = dataRef.current.students.find((s) => s.id === studentId);
     if (!target) return;
+    hasMutatedRef.current = true;
     const updated: Student = { ...target, approvalStatus: 'Rejected' };
 
     setData((prev) => ({
@@ -612,6 +578,7 @@ export default function App() {
 
   // --- COURSES & EXAMS ACTIONS ---
   const handleSaveCourse = (course: Course, isEdit: boolean) => {
+    hasMutatedRef.current = true;
     setData((prev) => ({
       ...prev,
       courses: isEdit
@@ -634,6 +601,7 @@ export default function App() {
       addToast('warning', 'Cannot Delete Last Course', 'Keep at least one course in the catalog.');
       return;
     }
+    hasMutatedRef.current = true;
     const questionsToDelete = currentData.questions.filter((q) => q.courseId === courseId);
     setData((prev) => ({
       ...prev,
@@ -647,6 +615,7 @@ export default function App() {
   };
 
   const handleAddQuestion = (question: Omit<ExamQuestion, 'id'>) => {
+    hasMutatedRef.current = true;
     const newQ: ExamQuestion = { ...question, id: `q-${Date.now()}` };
     setData((prev) => ({
       ...prev,
@@ -658,6 +627,7 @@ export default function App() {
   };
 
   const handleDeleteQuestion = (questionId: string) => {
+    hasMutatedRef.current = true;
     setData((prev) => ({
       ...prev,
       questions: prev.questions.filter((q) => q.id !== questionId),
@@ -668,6 +638,7 @@ export default function App() {
   };
 
   const handleToggleGlobalMandatoryLock = (enabled: boolean, label: string) => {
+    hasMutatedRef.current = true;
     const triggerStamp = enabled ? new Date().toISOString() : undefined;
     const currentData = dataRef.current;
     const updatedStudents: Student[] = [];
@@ -713,6 +684,7 @@ export default function App() {
   };
 
   const handleTriggerMandatoryExamForCourse = (courseId: string, label: string) => {
+    hasMutatedRef.current = true;
     const currentData = dataRef.current;
     const course = currentData.courses.find((c) => c.id === courseId);
     const updatedStudents: Student[] = [];
@@ -753,6 +725,7 @@ export default function App() {
     const currentData = dataRef.current;
     const target = currentData.students.find((s) => s.id === studentId);
     if (!target) return;
+    hasMutatedRef.current = true;
 
     const updatedStudent: Student = {
       ...target,
@@ -782,6 +755,7 @@ export default function App() {
   };
 
   const handleUpdateCertificateConfig = (config: CertificateConfig) => {
+    hasMutatedRef.current = true;
     const currentData = dataRef.current;
     const cleanConfig: CertificateConfig = {
       ...config,
@@ -813,6 +787,7 @@ export default function App() {
     amount: number;
     note: string;
   }) => {
+    hasMutatedRef.current = true;
     const effectiveDate = payload.date || `${payload.monthKey}-01`;
     if (payload.id) {
       const existing = dataRef.current.incomeEntries.find((e) => e.id === payload.id);
@@ -859,6 +834,7 @@ export default function App() {
   };
 
   const handleDeleteIncomeEntry = (entryId: string) => {
+    hasMutatedRef.current = true;
     setData((prev) => ({
       ...prev,
       incomeEntries: prev.incomeEntries.filter((entry) => entry.id !== entryId),
@@ -874,6 +850,7 @@ export default function App() {
     amount: number;
     note: string;
   }) => {
+    hasMutatedRef.current = true;
     const monthKey = payload.date.slice(0, 7);
     if (payload.id) {
       const existing = dataRef.current.spendEntries.find((e) => e.id === payload.id);
@@ -914,6 +891,7 @@ export default function App() {
   };
 
   const handleDeleteSpendEntry = (spendId: string) => {
+    hasMutatedRef.current = true;
     setData((prev) => ({
       ...prev,
       spendEntries: prev.spendEntries.filter((entry) => entry.id !== spendId),

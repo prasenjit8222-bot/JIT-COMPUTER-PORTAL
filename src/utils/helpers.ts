@@ -11,6 +11,7 @@ import { INITIAL_APP_DATA } from '../data/seedData';
 const STORAGE_KEY = 'jit_institute_portal_prod_v2';
 const LEGACY_STORAGE_KEY = 'jit_computer_institute_portal_v1';
 const BACKUP_STORAGE_KEY = 'jit_institute_portal_backup_v1';
+const DELETED_STUDENT_IDS_KEY = 'jit_deleted_student_ids_v1';
 const LEGACY_DEMO_STUDENT_IDS = new Set([
   'stu-1',
   'stu-2',
@@ -103,15 +104,102 @@ function readStoredSnapshot(key: string): Partial<AppData> | null {
   }
 }
 
-function mergeAppDataRecords(primary: Partial<AppData> | null, extras: Array<Partial<AppData> | null>): AppData {
-  const sources = [primary, ...extras].filter((s): s is Partial<AppData> => Boolean(s));
+export function readDeletedStudentIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_STUDENT_IDS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((x) => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
 
-  // Merge students cleanly (preserve primary record on ID collision, recover any missing student from legacy/backup keys)
+export function recordDeletedStudentId(studentId: string): void {
+  try {
+    const set = readDeletedStudentIds();
+    set.add(studentId);
+    localStorage.setItem(DELETED_STUDENT_IDS_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearDeletedStudentIds(idsToClear?: string[]): void {
+  try {
+    if (!idsToClear) {
+      localStorage.removeItem(DELETED_STUDENT_IDS_KEY);
+      return;
+    }
+    const set = readDeletedStudentIds();
+    idsToClear.forEach((id) => set.delete(id));
+    localStorage.setItem(DELETED_STUDENT_IDS_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Explicitly removes a permanently deleted student from every local cache key
+ * (primary, backup mirror, and any legacy snapshot containing that exact ID)
+ * so the deleted record never reappears on refresh. Called ONLY on manual Admin delete.
+ */
+export function purgeStudentFromAllLocalCaches(studentId: string): void {
+  recordDeletedStudentId(studentId);
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && (k === STORAGE_KEY || k === BACKUP_STORAGE_KEY || k === LEGACY_STORAGE_KEY || /jit/i.test(k))) {
+        if (k !== DELETED_STUDENT_IDS_KEY) keys.push(k);
+      }
+    }
+    keys.forEach((key) => {
+      const raw = localStorage.getItem(key);
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as Partial<AppData>;
+        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.students)) return;
+        const hadStudent = parsed.students.some((s) => s && s.id === studentId);
+        if (!hadStudent) return;
+        const nextStudents = parsed.students.filter((s) => s && s.id !== studentId);
+        const nextIncome = Array.isArray(parsed.incomeEntries)
+          ? parsed.incomeEntries.filter(
+              (entry) => !(entry && entry.isAutoSynced && entry.studentId === studentId)
+            )
+          : undefined;
+        localStorage.setItem(
+          key,
+          JSON.stringify({
+            ...parsed,
+            students: nextStudents,
+            ...(nextIncome !== undefined ? { incomeEntries: nextIncome } : {}),
+          })
+        );
+      } catch {
+        // leave unparseable keys untouched
+      }
+    });
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function mergeAppDataRecords(
+  primary: Partial<AppData> | null,
+  extras: Array<Partial<AppData> | null>,
+  ignoreDeletedIds?: Set<string>
+): AppData {
+  const sources = [primary, ...extras].filter((s): s is Partial<AppData> => Boolean(s));
+  const deletedIds = ignoreDeletedIds ?? readDeletedStudentIds();
+
+  // Merge students cleanly (preserve primary record on ID collision, recover any missing non-deleted student)
   const studentById = new Map<string, Student>();
   sources.forEach((src) => {
     if (!Array.isArray(src.students)) return;
     src.students.forEach((raw) => {
       if (!raw || typeof raw !== 'object' || !raw.id || !raw.name) return;
+      if (deletedIds.has(raw.id)) return;
       if (LEGACY_DEMO_STUDENT_IDS.has(raw.id) && src !== primary) return;
       if (!studentById.has(raw.id)) {
         studentById.set(raw.id, normalizeStudent(raw as Student));
@@ -137,7 +225,7 @@ function mergeAppDataRecords(primary: Partial<AppData> | null, extras: Array<Par
     });
   });
 
-  // Merge income entries cleanly by sourceKey/id
+  // Merge income entries cleanly by sourceKey/id without silently mutating/creating entries on load
   const incomeByKey = new Map<string, ProfitLossIncomeEntry>();
   sources.forEach((src) => {
     if (!Array.isArray(src.incomeEntries)) return;
@@ -182,21 +270,11 @@ function mergeAppDataRecords(primary: Partial<AppData> | null, extras: Array<Par
     customBackgroundDataUrl: undefined,
   };
 
-  const mergedStudents = Array.from(studentById.values());
-  let reconciledIncome = Array.from(incomeByKey.values());
-  if (reconciledIncome.length === 0) {
-    mergedStudents.forEach((st) => {
-      if (st.approvalStatus === 'Approved') {
-        reconciledIncome = syncStudentIncomeEntries(reconciledIncome, st);
-      }
-    });
-  }
-
   return {
     courses: Array.from(courseById.values()),
-    students: mergedStudents,
+    students: Array.from(studentById.values()),
     questions: Array.from(questionById.values()),
-    incomeEntries: reconciledIncome.sort((a, b) => b.date.localeCompare(a.date)),
+    incomeEntries: Array.from(incomeByKey.values()).sort((a, b) => b.date.localeCompare(a.date)),
     spendEntries: Array.from(spendById.values()).sort((a, b) => b.date.localeCompare(a.date)),
     instituteContact: INITIAL_APP_DATA.instituteContact,
     certificateConfig: mergedCertConfig,
@@ -207,13 +285,16 @@ function mergeAppDataRecords(primary: Partial<AppData> | null, extras: Array<Par
   };
 }
 
+/**
+ * Strictly READ-ONLY loader: never writes, deletes, resets, or mutates any localStorage key
+ * or injects dummy student records on page load/refresh.
+ */
 export function loadAppData(): AppData {
   try {
     const primary = readStoredSnapshot(STORAGE_KEY);
     const legacy = readStoredSnapshot(LEGACY_STORAGE_KEY);
     const backup = readStoredSnapshot(BACKUP_STORAGE_KEY);
 
-    // Also scan any other legacy JIT keys without ever deleting them
     const otherJitSnapshots: Array<Partial<AppData> | null> = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
@@ -222,6 +303,7 @@ export function loadAppData(): AppData {
         k !== STORAGE_KEY &&
         k !== LEGACY_STORAGE_KEY &&
         k !== BACKUP_STORAGE_KEY &&
+        k !== DELETED_STUDENT_IDS_KEY &&
         /jit/i.test(k)
       ) {
         otherJitSnapshots.push(readStoredSnapshot(k));
@@ -229,17 +311,10 @@ export function loadAppData(): AppData {
     }
 
     if (!primary && !legacy && !backup && otherJitSnapshots.every((x) => !x)) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(INITIAL_APP_DATA));
       return INITIAL_APP_DATA;
     }
 
-    const merged = mergeAppDataRecords(primary, [backup, legacy, ...otherJitSnapshots]);
-    // Keep primary key saved cleanly without ever deleting legacy/backup keys
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-    if (merged.students.length > 0) {
-      localStorage.setItem(BACKUP_STORAGE_KEY, JSON.stringify(merged));
-    }
-    return merged;
+    return mergeAppDataRecords(primary, [backup, legacy, ...otherJitSnapshots]);
   } catch {
     return INITIAL_APP_DATA;
   }
@@ -256,7 +331,7 @@ export function saveAppData(data: AppData, allowEmptyStudents = false): void {
     }
     const serialized = JSON.stringify(data);
     localStorage.setItem(STORAGE_KEY, serialized);
-    if (data.students.length > 0) {
+    if (data.students.length > 0 || allowEmptyStudents) {
       localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
     }
   } catch {
@@ -305,7 +380,7 @@ export function parseJsonBackup(
     throw new Error('Invalid backup file: missing student records array.');
   }
 
-  const merged = mergeAppDataRecords(candidate, [currentData]);
+  const merged = mergeAppDataRecords(candidate, [currentData], new Set());
   const stats: BackupStats = {
     students: merged.students.length,
     courses: merged.courses.length,

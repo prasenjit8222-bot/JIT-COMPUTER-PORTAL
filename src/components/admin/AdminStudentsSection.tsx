@@ -894,9 +894,10 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                           type="button"
                           onClick={() => setDeleteTarget(st)}
                           aria-label={`Delete ${st.name}`}
-                          className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg border border-transparent hover:border-red-200"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete
                         </button>
                       </div>
                     </div>
@@ -1106,9 +1107,10 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                               type="button"
                               onClick={() => setDeleteTarget(st)}
                               aria-label={`Delete ${st.name}`}
-                              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
                             </button>
                           </div>
                         </td>
@@ -1855,19 +1857,22 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
           aria-modal="true"
           className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4"
         >
-          <div className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-2xl p-6 space-y-4">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl p-6 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
                 <AlertCircle className="w-5 h-5" />
               </div>
               <div>
                 <h3 className="font-display font-bold text-[#0F172A]">Delete Student Record?</h3>
-                <p className="text-xs text-slate-600 mt-1">
-                  This will permanently remove <strong>{deleteTarget.name}</strong> ({deleteTarget.phone}) from JIT STUDENTS PORTAL.
+                <p className="text-sm text-slate-700 mt-1.5 leading-relaxed">
+                  Are you sure you want to permanently delete <strong>{deleteTarget.name}</strong>? This action cannot be undone.
+                </p>
+                <p className="text-xs text-slate-500 mt-2">
+                  Unrelated Profit &amp; Loss manual expenses and Cyber Café income entries will remain untouched.
                 </p>
               </div>
             </div>
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
@@ -1881,9 +1886,10 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                   onDeleteStudent(deleteTarget.id);
                   setDeleteTarget(null);
                 }}
-                className="px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
               >
-                Delete Student
+                <Trash2 className="w-3.5 h-3.5" />
+                Yes, Delete Permanently
               </button>
             </div>
           </div>
