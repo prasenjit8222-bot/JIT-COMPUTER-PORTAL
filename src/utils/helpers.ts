@@ -545,6 +545,152 @@ export function calculateCourseFeeSummary(student: Student): CourseFeeSummary {
   return { totalCourseFee, totalPaid, dueBalance, payments };
 }
 
+/**
+ * Strict month-by-month eligibility check for a Regular student.
+ * Returns true if and only if:
+ *  - monthKey is YYYY-MM and >= student's joinMonth (admissionDate), AND
+ *  - EITHER monthKey <= paidUpToMonth OR monthKey is explicitly ticked in paidMonths.
+ * Never uses today's date, save timestamp, or admissionFeePaid ("Adv Paid") flag.
+ */
+export function isRegularStudentPaidForMonth(student: Student, monthKey: string): boolean {
+  if (student.studentType !== 'Regular') return false;
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) return false;
+
+  const admissionKey = getAdmissionMonthKey(student.admissionDate);
+  if (monthKey < admissionKey) return false;
+
+  const paidUpToMonth =
+    typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
+      ? student.paidUpToMonth
+      : undefined;
+  if (paidUpToMonth && monthKey <= paidUpToMonth) {
+    return true;
+  }
+
+  if (Array.isArray(student.paidMonths) && student.paidMonths.includes(monthKey)) {
+    return true;
+  }
+
+  return false;
+}
+
+export interface MonthlyLedgerResult {
+  monthKey: string;
+  incomeEntries: ProfitLossIncomeEntry[];
+  spendEntries: SpendEntry[];
+  courseIncome: number;
+  regularIncome: number;
+  cafeIncome: number;
+  totalIncome: number;
+  totalSpend: number;
+  netProfit: number;
+}
+
+/**
+ * Single source of truth for Profit & Loss calculations for any month M (YYYY-MM).
+ * Never uses today's date or record created/edited timestamps.
+ * - Regular students: counted iff Approved, Active, Regular, and isRegularStudentPaidForMonth(st, M).
+ *   Ignores stale auto-synced Regular snapshots so "Adv Paid" never leaks into unpaid/due months.
+ * - Course students: counted strictly from feeHistory payments where paidDate belongs to month M.
+ * - Manual (non-auto-synced) Course/Regular/Cyber Café entries & Spend entries are matched strictly by monthKey.
+ */
+export function calculateMonthlyLedger(data: AppData, monthKey: string): MonthlyLedgerResult {
+  const incomeEntries: ProfitLossIncomeEntry[] = [];
+  let courseIncome = 0;
+  let regularIncome = 0;
+  let cafeIncome = 0;
+
+  if (/^\d{4}-\d{2}$/.test(monthKey)) {
+    // 1. Live strict calculation for Approved students
+    data.students.forEach((student) => {
+      if (student.approvalStatus !== 'Approved') return;
+
+      if (student.studentType === 'Regular') {
+        if (student.courseStatus !== 'Active') return;
+        const monthlyFee = Math.max(0, Number(student.monthlyFee) || 0);
+        if (monthlyFee <= 0) return;
+        if (!isRegularStudentPaidForMonth(student, monthKey)) return;
+
+        const recordedDate = student.paidMonthDates?.[monthKey] || `${monthKey}-01`;
+        const entryDate = recordedDate.startsWith(monthKey) ? recordedDate : `${monthKey}-01`;
+        const sourceKey = `stu:${student.id}:month:${monthKey}`;
+        incomeEntries.push({
+          id: `inc-${sourceKey}`,
+          sourceKey,
+          category: 'Regular',
+          studentId: student.id,
+          studentName: student.name,
+          label: `Monthly Fee (${formatMonthKey(monthKey)}) — ${student.name}`,
+          amount: monthlyFee,
+          monthKey,
+          date: entryDate,
+          note: student.paidUpToMonth
+            ? `Paid up to ${formatMonthKey(student.paidUpToMonth)}`
+            : `Marked Paid for ${formatMonthKey(monthKey)}`,
+          isAutoSynced: true,
+        });
+        regularIncome += monthlyFee;
+      } else {
+        const payments = Array.isArray(student.feeHistory) ? student.feeHistory : [];
+        payments.forEach((payment) => {
+          const amount = Math.max(0, Number(payment.amountPaid) || 0);
+          if (amount <= 0) return;
+          const paidDate = payment.paidDate || '';
+          if (!paidDate.startsWith(`${monthKey}-`) && paidDate.slice(0, 7) !== monthKey) return;
+          const desc = (payment.remarks || payment.monthLabel || 'Course Payment').trim();
+          const sourceKey = `stu:${student.id}:payment:${payment.id}`;
+          incomeEntries.push({
+            id: `inc-${sourceKey}`,
+            sourceKey,
+            category: 'Course',
+            studentId: student.id,
+            studentName: student.name,
+            label: `${desc} — ${student.name}`,
+            amount,
+            monthKey,
+            date: paidDate,
+            note: `Payment from ${student.name} (${student.phone})`,
+            isAutoSynced: true,
+          });
+          courseIncome += amount;
+        });
+      }
+    });
+
+    // 2. Manual (non-auto-synced) income entries (Cyber Café & any manual Course/Regular entries)
+    data.incomeEntries.forEach((entry) => {
+      if (entry.monthKey !== monthKey) return;
+      if (entry.isAutoSynced) return;
+      incomeEntries.push(entry);
+      if (entry.category === 'Course') courseIncome += entry.amount;
+      else if (entry.category === 'Regular') regularIncome += entry.amount;
+      else cafeIncome += entry.amount;
+    });
+  }
+
+  const spendEntries = data.spendEntries
+    .filter((s) => s.monthKey === monthKey)
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const totalIncome = courseIncome + regularIncome + cafeIncome;
+  const totalSpend = spendEntries.reduce((acc, s) => acc + s.amount, 0);
+  const netProfit = totalIncome - totalSpend;
+
+  incomeEntries.sort((a, b) => b.date.localeCompare(a.date) || a.label.localeCompare(b.label));
+
+  return {
+    monthKey,
+    incomeEntries,
+    spendEntries,
+    courseIncome,
+    regularIncome,
+    cafeIncome,
+    totalIncome,
+    totalSpend,
+    netProfit,
+  };
+}
+
 export function calculateStudentPaymentSummary(student: Student): StudentPaymentSummary {
   if (student.studentType === 'Course') {
     const courseSummary = calculateCourseFeeSummary(student);
@@ -561,7 +707,6 @@ export function calculateStudentPaymentSummary(student: Student): StudentPayment
   }
 
   const currentKey = getMonthKey(new Date());
-  const admissionKey = getAdmissionMonthKey(student.admissionDate);
   const paidSet = new Set(Array.isArray(student.paidMonths) ? student.paidMonths : []);
   const paidUpToMonth =
     typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
@@ -575,11 +720,7 @@ export function calculateStudentPaymentSummary(student: Student): StudentPayment
   ];
   const allMonths = getMonthSequence(student.admissionDate, extraKeys, 0);
 
-  const isMonthPaid = (key: string): boolean => {
-    if (paidSet.has(key)) return true;
-    if (paidUpToMonth && key >= admissionKey && key <= paidUpToMonth) return true;
-    return false;
-  };
+  const isMonthPaid = (key: string): boolean => isRegularStudentPaidForMonth(student, key);
 
   const paidMonthKeys = allMonths.filter((m) => isMonthPaid(m.key)).map((m) => m.key);
   const paidMonthLabels = paidMonthKeys.map(formatMonthKey);
@@ -804,59 +945,39 @@ export function syncStudentIncomeEntries(
     return kept;
   }
 
-  const today = getTodayISO();
-  const currentMonthKey = getMonthKey(new Date());
   const generated: ProfitLossIncomeEntry[] = [];
 
   if (student.studentType === 'Regular') {
     const monthlyAmount = Math.max(0, Number(student.monthlyFee) || 0);
 
-    // 1. Advance Paid at Admission (uses unified Monthly / Advance Fee ₹)
-    if (student.admissionFeePaid && monthlyAmount > 0) {
-      const paidDate = student.admissionFeePaidDate || student.admissionDate || today;
-      const monthKey = /^\d{4}-\d{2}/.test(paidDate) ? paidDate.slice(0, 7) : currentMonthKey;
-      const sourceKey = `stu:${student.id}:admission`;
-      generated.push({
-        id: `inc-${sourceKey}`,
-        sourceKey,
-        category: 'Regular',
-        studentId: student.id,
-        studentName: student.name,
-        label: `Advance Paid at Admission — ${student.name}`,
-        amount: monthlyAmount,
-        monthKey,
-        date: paidDate,
-        note: `Auto-synced from ${student.name} (${student.phone})`,
-        isAutoSynced: true,
-      });
-    }
+    // Strict month-by-month sync ONLY for Active Regular students:
+    //  - NEVER uses today's date / currentMonthKey
+    //  - NEVER pushes admissionFeePaid ("Adv Paid") into any unpaid/due month
+    if (student.courseStatus === 'Active' && monthlyAmount > 0) {
+      const admissionKey = getAdmissionMonthKey(student.admissionDate);
+      const monthsToSync = new Set<string>();
 
-    // 2. Paid Monthly Fee chips (unique per student + monthKey)
-    const monthsToSync = new Set<string>(Array.isArray(student.paidMonths) ? student.paidMonths : []);
-    const paidUpToMonth =
-      typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
-        ? student.paidUpToMonth
-        : undefined;
-    const onlyCurrentMonth = student.syncOnlyCurrentMonthToPnL !== false;
-
-    if (paidUpToMonth && monthlyAmount > 0) {
-      if (!onlyCurrentMonth) {
-        // Admin explicitly opted to backfill all historical months into Profit & Loss
-        const admissionKey = getAdmissionMonthKey(student.admissionDate);
-        getMonthsBetween(admissionKey, paidUpToMonth).forEach((mKey) => monthsToSync.add(mKey));
-      } else if (paidUpToMonth >= currentMonthKey) {
-        // Smart sync: do NOT flood P&L with old historical months — only sync current/future month if covered
-        monthsToSync.add(currentMonthKey);
+      if (Array.isArray(student.paidMonths)) {
+        student.paidMonths.forEach((mKey) => {
+          if (/^\d{4}-\d{2}$/.test(mKey) && mKey >= admissionKey) {
+            monthsToSync.add(mKey);
+          }
+        });
       }
-    }
 
-    const uniquePaidMonths = Array.from(monthsToSync).sort();
-    if (monthlyAmount > 0) {
+      const paidUpToMonth =
+        typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
+          ? student.paidUpToMonth
+          : undefined;
+      if (paidUpToMonth) {
+        getMonthsBetween(admissionKey, paidUpToMonth).forEach((mKey) => monthsToSync.add(mKey));
+      }
+
+      const uniquePaidMonths = Array.from(monthsToSync).sort();
       uniquePaidMonths.forEach((mKey) => {
-        if (!/^\d{4}-\d{2}$/.test(mKey)) return;
         const sourceKey = `stu:${student.id}:month:${mKey}`;
-        const recordedDate =
-          student.paidMonthDates?.[mKey] || (mKey === currentMonthKey ? today : `${mKey}-05`);
+        const rawDate = student.paidMonthDates?.[mKey] || `${mKey}-01`;
+        const recordedDate = rawDate.startsWith(mKey) ? rawDate : `${mKey}-01`;
         generated.push({
           id: `inc-${sourceKey}`,
           sourceKey,
@@ -873,13 +994,14 @@ export function syncStudentIncomeEntries(
       });
     }
   } else {
-    // Student Type = 'Course': sync 100% of manual payment entries only (NOT unpaid Total Course Fee)
+    // Student Type = 'Course': sync 100% of manual payment entries by exact paidDate month
     const payments = Array.isArray(student.feeHistory) ? student.feeHistory : [];
     payments.forEach((payment) => {
       const amount = Math.max(0, Number(payment.amountPaid) || 0);
       if (amount <= 0) return;
-      const paidDate = payment.paidDate || today;
-      const monthKey = /^\d{4}-\d{2}/.test(paidDate) ? paidDate.slice(0, 7) : currentMonthKey;
+      const paidDate = payment.paidDate || '';
+      if (!/^\d{4}-\d{2}/.test(paidDate)) return;
+      const monthKey = paidDate.slice(0, 7);
       const desc = (payment.remarks || payment.monthLabel || 'Course Payment').trim();
       const sourceKey = `stu:${student.id}:payment:${payment.id}`;
       generated.push({

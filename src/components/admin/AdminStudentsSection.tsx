@@ -1302,8 +1302,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                       <span>Advance Paid at Admission</span>
                     </label>
                     <span className="text-[11px] font-medium text-indigo-800">
-                      Auto-syncs <strong>{formatINR(Math.max(0, Number(monthlyFee) || 0))}</strong> to{' '}
-                      <strong>Profit &amp; Loss → Regular</strong>
+                      Badge only — income follows <strong>Fees Paid Up To</strong> &amp; ticked paid months
                     </span>
                   </div>
 
@@ -1360,17 +1359,9 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                         ))}
                       </select>
                     </div>
-                    <label className="flex items-start gap-2 cursor-pointer text-[11px] text-emerald-900">
-                      <input
-                        type="checkbox"
-                        checked={syncOnlyCurrentMonthToPnL}
-                        onChange={(e) => setSyncOnlyCurrentMonthToPnL(e.target.checked)}
-                        className="w-3.5 h-3.5 mt-0.5 accent-emerald-700 rounded shrink-0"
-                      />
-                      <span>
-                        <strong>Sync only current/new month to Profit &amp; Loss</strong> (recommended — clears old dues without flooding P&amp;L with historical entries)
-                      </span>
-                    </label>
+                    <p className="text-[11px] text-emerald-900">
+                      Strict month-by-month sync: every month from <strong>Date of Joining</strong> through the selected <strong>Last Paid Month</strong> counts as Paid in <strong>Profit &amp; Loss → Regular</strong>. Later months stay Due (₹0) until updated.
+                    </p>
                     {selectedPaidUpToKey && (
                       <p className="text-[11px] font-medium text-emerald-800">
                         All months from <strong>{formatMonthKey(getAdmissionMonthKey(joiningDate))}</strong> through{' '}

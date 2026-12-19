@@ -33,6 +33,7 @@ import {
 import { AppData, ProfitLossIncomeEntry, SpendEntry, Student } from '../../types';
 import {
   calculateCourseFeeSummary,
+  calculateMonthlyLedger,
   downloadCsvFile,
   formatINR,
   formatMonthKey,
@@ -41,6 +42,7 @@ import {
   getMonthKey,
   getMonthsBetween,
   getTodayISO,
+  isRegularStudentPaidForMonth,
 } from '../../utils/helpers';
 
 interface AdminProfitLossSectionProps {
@@ -128,41 +130,82 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
     });
     data.students.forEach((st) => {
       if (st.admissionDate?.length >= 4) set.add(st.admissionDate.slice(0, 4));
+      if (st.paidUpToMonth && st.paidUpToMonth.length >= 4) set.add(st.paidUpToMonth.slice(0, 4));
+      if (Array.isArray(st.paidMonths)) {
+        st.paidMonths.forEach((m) => {
+          if (m.length >= 4) set.add(m.slice(0, 4));
+        });
+      }
+      if (Array.isArray(st.feeHistory)) {
+        st.feeHistory.forEach((p) => {
+          if (p.paidDate?.length >= 4) set.add(p.paidDate.slice(0, 4));
+        });
+      }
     });
     return Array.from(set).sort().reverse();
   }, [data.incomeEntries, data.spendEntries, data.students]);
 
-  // Period-filtered income & spend
-  const periodIncome = useMemo(
-    () =>
-      data.incomeEntries.filter((e) =>
-        viewMode === 'monthly' ? e.monthKey === selectedMonthKey : e.monthKey.startsWith(`${selectedYear}-`)
-      ),
-    [data.incomeEntries, viewMode, selectedMonthKey, selectedYear]
-  );
+  // Strict month-by-month ledger computation:
+  //  - Monthly View: exact calculation for selectedMonthKey (M)
+  //  - Yearly View: exact sum of all 12 monthly calculations (Jan through Dec of selectedYear)
+  const periodSummary = useMemo(() => {
+    if (viewMode === 'monthly') {
+      const m = calculateMonthlyLedger(data, selectedMonthKey);
+      return {
+        periodIncome: m.incomeEntries,
+        periodSpend: m.spendEntries,
+        kpis: {
+          courseIncome: m.courseIncome,
+          regularIncome: m.regularIncome,
+          cafeIncome: m.cafeIncome,
+          totalIncome: m.totalIncome,
+          totalSpend: m.totalSpend,
+          netProfit: m.netProfit,
+        },
+      };
+    }
 
-  const periodSpend = useMemo(
-    () =>
-      data.spendEntries.filter((s) =>
-        viewMode === 'monthly' ? s.monthKey === selectedMonthKey : s.monthKey.startsWith(`${selectedYear}-`)
-      ),
-    [data.spendEntries, viewMode, selectedMonthKey, selectedYear]
-  );
+    const monthlyResults = MONTH_SHORT_NAMES.map((_, idx) =>
+      calculateMonthlyLedger(data, `${selectedYear}-${String(idx + 1).padStart(2, '0')}`)
+    );
 
-  const kpis = useMemo(() => {
+    const periodIncome: ProfitLossIncomeEntry[] = [];
+    const periodSpend: SpendEntry[] = [];
     let courseIncome = 0;
     let regularIncome = 0;
     let cafeIncome = 0;
-    periodIncome.forEach((e) => {
-      if (e.category === 'Course') courseIncome += e.amount;
-      else if (e.category === 'Regular') regularIncome += e.amount;
-      else if (e.category === 'Cyber Café') cafeIncome += e.amount;
+    let totalSpend = 0;
+
+    monthlyResults.forEach((m) => {
+      periodIncome.push(...m.incomeEntries);
+      periodSpend.push(...m.spendEntries);
+      courseIncome += m.courseIncome;
+      regularIncome += m.regularIncome;
+      cafeIncome += m.cafeIncome;
+      totalSpend += m.totalSpend;
     });
+
+    periodIncome.sort((a, b) => b.date.localeCompare(a.date) || a.label.localeCompare(b.label));
+    periodSpend.sort((a, b) => b.date.localeCompare(a.date));
+
     const totalIncome = courseIncome + regularIncome + cafeIncome;
-    const totalSpend = periodSpend.reduce((acc, s) => acc + s.amount, 0);
     const netProfit = totalIncome - totalSpend;
-    return { courseIncome, regularIncome, cafeIncome, totalIncome, totalSpend, netProfit };
-  }, [periodIncome, periodSpend]);
+
+    return {
+      periodIncome,
+      periodSpend,
+      kpis: {
+        courseIncome,
+        regularIncome,
+        cafeIncome,
+        totalIncome,
+        totalSpend,
+        netProfit,
+      },
+    };
+  }, [data, viewMode, selectedMonthKey, selectedYear]);
+
+  const { periodIncome, periodSpend, kpis } = periodSummary;
 
   // Period-aware Student Payment & Status Summary (linked to Monthly / Yearly toggle)
   interface StudentStatusRow {
@@ -184,24 +227,6 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
       if (!st.admissionDate) return true;
       return getAdmissionMonthKey(st.admissionDate) <= periodEndKey;
     });
-
-    const isRegularMonthPaid = (st: Student, mKey: string): boolean => {
-      const admKey = getAdmissionMonthKey(st.admissionDate);
-      if (Array.isArray(st.paidMonths) && st.paidMonths.includes(mKey)) return true;
-      if (
-        st.paidUpToMonth &&
-        /^\d{4}-\d{2}$/.test(st.paidUpToMonth) &&
-        mKey >= admKey &&
-        mKey <= st.paidUpToMonth
-      ) {
-        return true;
-      }
-      if (st.admissionFeePaid) {
-        const advDate = st.admissionFeePaidDate || st.admissionDate || '';
-        if (advDate.slice(0, 7) === mKey) return true;
-      }
-      return false;
-    };
 
     const paid: StudentStatusRow[] = [];
     const due: StudentStatusRow[] = [];
@@ -241,23 +266,30 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
         inactive.push(row);
       } else if (st.studentType === 'Course') {
         const cs = calculateCourseFeeSummary(st);
-        const paidInSelectedMonth = cs.payments.some((p) =>
-          (p.paidDate || '').startsWith(selectedMonthKey)
+        const paymentsInPeriod = cs.payments.filter((p) => {
+          const d = p.paidDate || '';
+          return viewMode === 'monthly'
+            ? d.startsWith(`${selectedMonthKey}-`) || d.slice(0, 7) === selectedMonthKey
+            : d.startsWith(`${selectedYear}-`);
+        });
+        const paidInPeriodSum = paymentsInPeriod.reduce(
+          (sum, p) => sum + Math.max(0, Number(p.amountPaid) || 0),
+          0
         );
         const fullyCleared = cs.totalCourseFee > 0 && cs.dueBalance <= 0;
         const paidInPeriod =
           viewMode === 'monthly'
-            ? fullyCleared || paidInSelectedMonth
+            ? fullyCleared || paymentsInPeriod.length > 0
             : fullyCleared;
 
         if (paidInPeriod) {
           row = {
             student: st,
             bucket: 'paid',
-            feeAmount: fullyCleared ? cs.totalPaid : cs.payments
-              .filter((p) => (p.paidDate || '').startsWith(selectedMonthKey))
-              .reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0),
-            feeHint: fullyCleared ? 'Total paid · Cleared' : `Paid in ${formatMonthKey(selectedMonthKey)}`,
+            feeAmount: fullyCleared ? cs.totalPaid : paidInPeriodSum,
+            feeHint: fullyCleared
+              ? 'Total paid · Cleared'
+              : `Paid in ${formatMonthKey(selectedMonthKey)}`,
             statusLabel: fullyCleared ? 'Paid' : 'Paid (Month)',
           };
           paid.push(row);
@@ -266,55 +298,64 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
             student: st,
             bucket: 'due',
             feeAmount: Math.max(0, cs.dueBalance),
-            feeHint: cs.totalCourseFee > 0 ? `of ${formatINR(cs.totalCourseFee)} total` : 'Fee pending',
+            feeHint:
+              paidInPeriodSum > 0
+                ? `${formatINR(paidInPeriodSum)} paid in ${selectedYear} · of ${formatINR(cs.totalCourseFee)}`
+                : cs.totalCourseFee > 0
+                  ? `of ${formatINR(cs.totalCourseFee)} total`
+                  : 'Fee pending',
             statusLabel: 'Due',
           };
           due.push(row);
         }
       } else {
-        // Active Regular student
+        // Active Regular student — EXACT same isRegularStudentPaidForMonth predicate as Profit & Loss Ledger
         const monthlyFee = Math.max(0, Number(st.monthlyFee) || 0);
         if (viewMode === 'monthly') {
-          const isPaid = isRegularMonthPaid(st, selectedMonthKey);
+          const isPaid = isRegularStudentPaidForMonth(st, selectedMonthKey);
           row = {
             student: st,
             bucket: isPaid ? 'paid' : 'due',
             feeAmount: monthlyFee,
             feeHint: st.paidUpToMonth
               ? `Paid up to ${formatMonthKey(st.paidUpToMonth)}`
-              : 'per month',
+              : isPaid
+                ? `Paid for ${formatMonthKey(selectedMonthKey)}`
+                : `Unpaid for ${formatMonthKey(selectedMonthKey)}`,
             statusLabel: isPaid ? 'Paid' : 'Due',
           };
           if (isPaid) paid.push(row);
           else due.push(row);
         } else {
+          // Yearly View: evaluate ALL 12 eligible months in selectedYear (Jan..Dec) — never capped by today's date
           const effectiveStart = admKey > periodStartKey ? admKey : periodStartKey;
-          const effectiveEnd =
-            currentMonthKey < periodEndKey ? currentMonthKey : periodEndKey;
-          const elapsedMonths = getMonthsBetween(effectiveStart, effectiveEnd);
-          const unpaidMonths = elapsedMonths.filter((mKey) => !isRegularMonthPaid(st, mKey));
-          const hasAnyPaidInYear =
-            elapsedMonths.length === 0
-              ? (st.paidMonths || []).some((m) => m.startsWith(`${selectedYear}-`))
-              : unpaidMonths.length === 0;
+          const yearMonths = getMonthsBetween(effectiveStart, periodEndKey);
+          const paidMonthsInYear = yearMonths.filter((mKey) =>
+            isRegularStudentPaidForMonth(st, mKey)
+          );
+          const unpaidMonthsInYear = yearMonths.filter(
+            (mKey) => !isRegularStudentPaidForMonth(st, mKey)
+          );
 
-          if (hasAnyPaidInYear) {
+          if (yearMonths.length > 0 && unpaidMonthsInYear.length === 0) {
             row = {
               student: st,
               bucket: 'paid',
-              feeAmount: monthlyFee,
-              feeHint: st.paidUpToMonth
-                ? `Paid up to ${formatMonthKey(st.paidUpToMonth)}`
-                : `${selectedYear} cleared`,
+              feeAmount: paidMonthsInYear.length * monthlyFee,
+              feeHint: `${paidMonthsInYear.length} ${paidMonthsInYear.length === 1 ? 'month' : 'months'} paid (${formatINR(monthlyFee)}/mo)`,
               statusLabel: 'Paid',
             };
             paid.push(row);
           } else {
+            const paidNote =
+              paidMonthsInYear.length > 0
+                ? ` · ${paidMonthsInYear.length} paid (${formatINR(paidMonthsInYear.length * monthlyFee)})`
+                : '';
             row = {
               student: st,
               bucket: 'due',
-              feeAmount: unpaidMonths.length * monthlyFee,
-              feeHint: `${unpaidMonths.length} ${unpaidMonths.length === 1 ? 'month' : 'months'} due (${formatINR(monthlyFee)}/mo)`,
+              feeAmount: unpaidMonthsInYear.length * monthlyFee,
+              feeHint: `${unpaidMonthsInYear.length} due (${formatINR(monthlyFee)}/mo)${paidNote}`,
               statusLabel: 'Due',
             };
             due.push(row);
@@ -335,7 +376,7 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
       completed: sortByName(completed),
       inactive: sortByName(inactive),
     };
-  }, [data.students, viewMode, selectedMonthKey, selectedYear, currentMonthKey]);
+  }, [data.students, viewMode, selectedMonthKey, selectedYear]);
 
   const activeGroupRows = useMemo(() => {
     if (!selectedStudentGroup) return [];
@@ -372,33 +413,22 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
     setSelectedStudentGroup((prev) => (prev === group ? null : group));
   };
 
-  // Recharts Year-long Month-by-Month Data (Income vs. Spend)
+  // Recharts Year-long Month-by-Month Data (Income vs. Spend) — uses exact calculateMonthlyLedger per month
   const chartYear = viewMode === 'monthly' ? selectedMonthKey.slice(0, 4) : selectedYear;
   const monthlyChartData = useMemo(() => {
     return MONTH_SHORT_NAMES.map((label, idx) => {
       const mKey = `${chartYear}-${String(idx + 1).padStart(2, '0')}`;
-      let course = 0;
-      let regular = 0;
-      let cafe = 0;
-      data.incomeEntries.forEach((e) => {
-        if (e.monthKey !== mKey) return;
-        if (e.category === 'Course') course += e.amount;
-        else if (e.category === 'Regular') regular += e.amount;
-        else cafe += e.amount;
-      });
-      const spend = data.spendEntries
-        .filter((s) => s.monthKey === mKey)
-        .reduce((acc, s) => acc + s.amount, 0);
+      const m = calculateMonthlyLedger(data, mKey);
       return {
         month: label,
-        Income: course + regular + cafe,
-        Spend: spend,
-        Course: course,
-        Regular: regular,
-        'Cyber Café': cafe,
+        Income: m.totalIncome,
+        Spend: m.totalSpend,
+        Course: m.courseIncome,
+        Regular: m.regularIncome,
+        'Cyber Café': m.cafeIncome,
       };
     });
-  }, [data.incomeEntries, data.spendEntries, chartYear]);
+  }, [data, chartYear]);
 
   // Category Breakdown for selected period
   const categoryBreakdownData = useMemo(
@@ -594,7 +624,7 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
         <div>
           <h2 className="font-display text-lg font-bold text-[#0F172A]">Profit &amp; Loss Ledger</h2>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Course &amp; Regular student fees auto-sync when marked Paid. Add Cyber Café income and Expenses manually below.
+            Strict month-by-month calculation: Regular fees count only for paid months (Join Month to Paid Up To). Course fees match exact payment dates.
           </p>
         </div>
 
