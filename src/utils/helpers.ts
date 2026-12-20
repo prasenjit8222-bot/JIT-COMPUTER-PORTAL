@@ -442,6 +442,28 @@ export function getNextMonthKey(key: string): string {
   return `${y}-${String(m).padStart(2, '0')}`;
 }
 
+export function getPreviousMonthKey(key: string): string {
+  const [yStr, mStr] = key.split('-');
+  let y = parseInt(yStr, 10);
+  let m = parseInt(mStr, 10);
+  if (Number.isNaN(y) || Number.isNaN(m)) return getMonthKey(new Date());
+  m -= 1;
+  if (m < 1) {
+    m = 12;
+    y -= 1;
+  }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Returns the latest fully completed month strictly BEFORE today's ongoing month.
+ * Example: if today is 2026-12-20 (`2026-12`), returns `'2026-11'`.
+ * On 2027-01-01 (`2027-01`), automatically returns `'2026-12'`.
+ */
+export function getLastCompletedMonthKey(today: Date = new Date()): string {
+  return getPreviousMonthKey(getMonthKey(today));
+}
+
 export interface MonthOption {
   key: string;
   label: string;
@@ -560,10 +582,76 @@ export function calculateCourseFeeSummary(student: Student): CourseFeeSummary {
 }
 
 /**
+ * Returns the effective `paidUpTo` month (YYYY-MM) for a Regular student — the latest
+ * month explicitly selected in `paidUpToMonth` OR ticked in `paidMonths`.
+ * Every month from `joinMonth` through this month is treated as PAID.
+ */
+export function getEffectivePaidUpToMonth(
+  student: Pick<Student, 'studentType' | 'paidUpToMonth' | 'paidMonths'>
+): string | undefined {
+  if (student.studentType !== 'Regular') return undefined;
+  let latest: string | undefined;
+  if (typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)) {
+    latest = student.paidUpToMonth;
+  }
+  if (Array.isArray(student.paidMonths)) {
+    student.paidMonths.forEach((m) => {
+      if (typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)) {
+        if (!latest || m > latest) latest = m;
+      }
+    });
+  }
+  return latest;
+}
+
+/**
+ * Exact completed-month due calculation for a Regular student.
+ * A month M is counted as Due / Unpaid if and only if:
+ *   paidUpTo < M <= lastCompletedMonth (and M >= joinMonth)
+ * Never includes today's ongoing month.
+ * Respects `inactiveFromMonth` cutoff for Inactive students.
+ */
+export function getDueMonths(student: Student, today: Date = new Date()): string[] {
+  if (student.studentType !== 'Regular') return [];
+
+  if (student.courseStatus === 'Inactive') {
+    if (
+      typeof student.inactiveFromMonth !== 'string' ||
+      !/^\d{4}-\d{2}$/.test(student.inactiveFromMonth)
+    ) {
+      return [];
+    }
+  }
+
+  const joinMonth = getAdmissionMonthKey(student.admissionDate);
+  const lastCompletedMonth = getLastCompletedMonthKey(today);
+  if (joinMonth > lastCompletedMonth) return [];
+
+  const paidUpTo = getEffectivePaidUpToMonth(student);
+  let startDueMonth = paidUpTo ? getNextMonthKey(paidUpTo) : joinMonth;
+  if (startDueMonth < joinMonth) startDueMonth = joinMonth;
+
+  if (startDueMonth > lastCompletedMonth) return [];
+
+  let endDueMonth = lastCompletedMonth;
+  if (
+    student.courseStatus === 'Inactive' &&
+    typeof student.inactiveFromMonth === 'string' &&
+    /^\d{4}-\d{2}$/.test(student.inactiveFromMonth)
+  ) {
+    const lastActiveMonth = getPreviousMonthKey(student.inactiveFromMonth);
+    if (lastActiveMonth < endDueMonth) endDueMonth = lastActiveMonth;
+  }
+
+  if (startDueMonth > endDueMonth) return [];
+
+  return getMonthsBetween(startDueMonth, endDueMonth);
+}
+
+/**
  * Strict month-by-month eligibility check for a Regular student.
- * Returns true if and only if:
- *  - monthKey is YYYY-MM and >= student's joinMonth (admissionDate), AND
- *  - EITHER monthKey <= paidUpToMonth OR monthKey is explicitly ticked in paidMonths.
+ * Auto-fills the full paid range `joinMonth <= monthKey <= effectivePaidUpTo`.
+ * Returns true if and only if monthKey is valid YYYY-MM, >= joinMonth, and <= effectivePaidUpTo.
  * Never uses today's date, save timestamp, or admissionFeePaid ("Adv Paid") flag.
  */
 export function isRegularStudentPaidForMonth(student: Student, monthKey: string): boolean {
@@ -573,15 +661,8 @@ export function isRegularStudentPaidForMonth(student: Student, monthKey: string)
   const admissionKey = getAdmissionMonthKey(student.admissionDate);
   if (monthKey < admissionKey) return false;
 
-  const paidUpToMonth =
-    typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
-      ? student.paidUpToMonth
-      : undefined;
-  if (paidUpToMonth && monthKey <= paidUpToMonth) {
-    return true;
-  }
-
-  if (Array.isArray(student.paidMonths) && student.paidMonths.includes(monthKey)) {
+  const paidUpTo = getEffectivePaidUpToMonth(student);
+  if (paidUpTo && monthKey <= paidUpTo) {
     return true;
   }
 
@@ -738,7 +819,10 @@ export function calculateMonthlyLedger(data: AppData, monthKey: string): Monthly
   };
 }
 
-export function calculateStudentPaymentSummary(student: Student): StudentPaymentSummary {
+export function calculateStudentPaymentSummary(
+  student: Student,
+  today: Date = new Date()
+): StudentPaymentSummary {
   if (student.studentType === 'Course') {
     const courseSummary = calculateCourseFeeSummary(student);
     return {
@@ -753,40 +837,24 @@ export function calculateStudentPaymentSummary(student: Student): StudentPayment
     };
   }
 
-  const currentKey = getMonthKey(new Date());
-  const paidSet = new Set(Array.isArray(student.paidMonths) ? student.paidMonths : []);
-  const paidUpToMonth =
-    typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
-      ? student.paidUpToMonth
-      : undefined;
-
+  const paidUpToMonth = getEffectivePaidUpToMonth(student);
+  const joinMonth = getAdmissionMonthKey(student.admissionDate);
   const extraKeys = [
-    ...Array.from(paidSet),
+    ...(Array.isArray(student.paidMonths) ? student.paidMonths : []),
     ...(Array.isArray(student.trackedMonths) ? student.trackedMonths : []),
     ...(paidUpToMonth ? [paidUpToMonth] : []),
   ];
   const allMonths = getMonthSequence(student.admissionDate, extraKeys, 0);
 
-  const isMonthPaid = (key: string): boolean => isRegularStudentPaidForMonth(student, key);
-
-  const paidMonthKeys = allMonths.filter((m) => isMonthPaid(m.key)).map((m) => m.key);
+  // Auto-fill paid range: EVERY month from joinMonth through effective paidUpTo is PAID
+  const paidMonthKeys =
+    paidUpToMonth && paidUpToMonth >= joinMonth
+      ? getMonthsBetween(joinMonth, paidUpToMonth)
+      : [];
   const paidMonthLabels = paidMonthKeys.map(formatMonthKey);
 
-  // Due months are unpaid months from Date of Joining (or tracked list) up to and including the current month,
-  // excluding months from inactiveFromMonth onward if the student is Inactive.
-  const dueMonthKeys = allMonths
-    .filter(
-      (m) =>
-        m.key <= currentKey &&
-        !isMonthPaid(m.key) &&
-        !(
-          student.courseStatus === 'Inactive' &&
-          student.inactiveFromMonth &&
-          /^\d{4}-\d{2}$/.test(student.inactiveFromMonth) &&
-          m.key >= student.inactiveFromMonth
-        )
-    )
-    .map((m) => m.key);
+  // Exact completed-month due logic: paidUpTo < M <= lastCompletedMonth (never ongoing month)
+  const dueMonthKeys = getDueMonths(student, today);
   const dueMonthLabels = dueMonthKeys.map(formatMonthKey);
 
   const monthlyFee = Math.max(0, Number(student.monthlyFee) || 0);
@@ -1014,27 +1082,13 @@ export function syncStudentIncomeEntries(
     //  - NEVER pushes admissionFeePaid ("Adv Paid") into any unpaid/due month
     if (monthlyAmount > 0) {
       const admissionKey = getAdmissionMonthKey(student.admissionDate);
-      const monthsToSync = new Set<string>();
-
-      if (Array.isArray(student.paidMonths)) {
-        student.paidMonths.forEach((mKey) => {
-          if (/^\d{4}-\d{2}$/.test(mKey) && mKey >= admissionKey) {
-            monthsToSync.add(mKey);
-          }
-        });
-      }
-
-      const paidUpToMonth =
-        typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)
-          ? student.paidUpToMonth
-          : undefined;
-      if (paidUpToMonth) {
-        getMonthsBetween(admissionKey, paidUpToMonth).forEach((mKey) => monthsToSync.add(mKey));
-      }
-
-      const uniquePaidMonths = Array.from(monthsToSync)
-        .filter((mKey) => isStudentActiveInMonth(student, mKey))
-        .sort();
+      const effectivePaidUpTo = getEffectivePaidUpToMonth(student);
+      const uniquePaidMonths =
+        effectivePaidUpTo && effectivePaidUpTo >= admissionKey
+          ? getMonthsBetween(admissionKey, effectivePaidUpTo).filter((mKey) =>
+              isStudentActiveInMonth(student, mKey)
+            )
+          : [];
       uniquePaidMonths.forEach((mKey) => {
         const sourceKey = `stu:${student.id}:month:${mKey}`;
         const rawDate = student.paidMonthDates?.[mKey] || `${mKey}-01`;

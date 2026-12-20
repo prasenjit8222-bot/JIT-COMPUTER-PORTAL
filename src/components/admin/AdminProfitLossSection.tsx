@@ -40,6 +40,8 @@ import {
   formatMonthKey,
   formatReadableDate,
   getAdmissionMonthKey,
+  getEffectivePaidUpToMonth,
+  getLastCompletedMonthKey,
   getMonthKey,
   getMonthsBetween,
   getTodayISO,
@@ -212,7 +214,7 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
   // Period-aware Student Payment & Status Summary (linked to Monthly / Yearly toggle)
   interface StudentStatusRow {
     student: Student;
-    bucket: 'paid' | 'due' | 'completed' | 'inactive';
+    bucket: 'paid' | 'due' | 'completed' | 'inactive' | 'all';
     feeAmount: number;
     feeHint: string;
     statusLabel: string;
@@ -321,24 +323,31 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
         }
       } else {
         // Active Regular student — EXACT same isRegularStudentPaidForMonth predicate as Profit & Loss Ledger
+        // and strict completed-month cutoff (never count today's ongoing month as Due)
         const monthlyFee = Math.max(0, Number(st.monthlyFee) || 0);
+        const lastCompletedMonth = getLastCompletedMonthKey();
+        const effectivePaidUpTo = getEffectivePaidUpToMonth(st);
         if (viewMode === 'monthly') {
           const isPaid = isRegularStudentPaidForMonth(st, selectedMonthKey);
+          const isOngoingOrFuture = !isPaid && selectedMonthKey > lastCompletedMonth;
           row = {
             student: st,
-            bucket: isPaid ? 'paid' : 'due',
+            bucket: isPaid ? 'paid' : isOngoingOrFuture ? 'all' : 'due',
             feeAmount: monthlyFee,
-            feeHint: st.paidUpToMonth
-              ? `Paid up to ${formatMonthKey(st.paidUpToMonth)}`
+            feeHint: effectivePaidUpTo
+              ? `Paid up to ${formatMonthKey(effectivePaidUpTo)}`
               : isPaid
                 ? `Paid for ${formatMonthKey(selectedMonthKey)}`
-                : `Unpaid for ${formatMonthKey(selectedMonthKey)}`,
-            statusLabel: isPaid ? 'Paid' : 'Due',
+                : isOngoingOrFuture
+                  ? `${formatMonthKey(selectedMonthKey)} not due yet`
+                  : `Unpaid for ${formatMonthKey(selectedMonthKey)}`,
+            statusLabel: isPaid ? 'Paid' : isOngoingOrFuture ? 'Not Due Yet' : 'Due',
           };
           if (isPaid) paid.push(row);
-          else due.push(row);
+          else if (!isOngoingOrFuture) due.push(row);
         } else {
           // Yearly View: evaluate eligible months in selectedYear (Jan..Dec), stopping before inactiveFromMonth
+          // Only completed months (<= lastCompletedMonth) count as Due.
           const effectiveStart = admKey > periodStartKey ? admKey : periodStartKey;
           const yearMonths = getMonthsBetween(effectiveStart, periodEndKey).filter((mKey) =>
             isStudentActiveInMonth(st, mKey)
@@ -347,15 +356,19 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
             isRegularStudentPaidForMonth(st, mKey)
           );
           const unpaidMonthsInYear = yearMonths.filter(
-            (mKey) => !isRegularStudentPaidForMonth(st, mKey)
+            (mKey) =>
+              mKey <= lastCompletedMonth && !isRegularStudentPaidForMonth(st, mKey)
           );
 
-          if (yearMonths.length > 0 && unpaidMonthsInYear.length === 0) {
+          if (unpaidMonthsInYear.length === 0) {
             row = {
               student: st,
               bucket: 'paid',
               feeAmount: paidMonthsInYear.length * monthlyFee,
-              feeHint: `${paidMonthsInYear.length} ${paidMonthsInYear.length === 1 ? 'month' : 'months'} paid (${formatINR(monthlyFee)}/mo)`,
+              feeHint:
+                paidMonthsInYear.length > 0
+                  ? `${paidMonthsInYear.length} ${paidMonthsInYear.length === 1 ? 'month' : 'months'} paid (${formatINR(monthlyFee)}/mo)`
+                  : '0 Due · Up to Date',
               statusLabel: 'Paid',
             };
             paid.push(row);
