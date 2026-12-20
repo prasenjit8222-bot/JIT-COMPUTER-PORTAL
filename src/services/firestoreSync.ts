@@ -13,6 +13,7 @@ import {
   AppData,
   CertificateConfig,
   Course,
+  CustomQuestion,
   ExamQuestion,
   ProfitLossIncomeEntry,
   SpendEntry,
@@ -24,6 +25,7 @@ const COLLECTIONS = {
   students: 'students',
   courses: 'courses',
   questions: 'questions',
+  customQuestions: 'customQuestions',
   incomeEntries: 'incomeEntries',
   spendEntries: 'spendEntries',
   settings: 'settings',
@@ -108,6 +110,38 @@ export async function deleteQuestionFromCloud(questionId: string): Promise<void>
   const path = `${COLLECTIONS.questions}/${questionId}`;
   try {
     await deleteDoc(doc(db, COLLECTIONS.questions, questionId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveCustomQuestionsBatchToCloud(
+  items: CustomQuestion[]
+): Promise<void> {
+  if (items.length === 0) return;
+  const path = COLLECTIONS.customQuestions;
+  try {
+    for (let i = 0; i < items.length; i += 400) {
+      const batch = writeBatch(db);
+      items.slice(i, i + 400).forEach((item) => {
+        batch.set(
+          doc(db, COLLECTIONS.customQuestions, item.id),
+          stripUndefined(item)
+        );
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCustomQuestionFromCloud(
+  questionId: string
+): Promise<void> {
+  const path = `${COLLECTIONS.customQuestions}/${questionId}`;
+  try {
+    await deleteDoc(doc(db, COLLECTIONS.customQuestions, questionId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -281,6 +315,9 @@ export async function pushFullDataToCloud(fullData: AppData): Promise<void> {
   const ops: Array<{ col: string; id: string; data: unknown }> = [];
   fullData.courses.forEach((c) => ops.push({ col: COLLECTIONS.courses, id: c.id, data: c }));
   fullData.questions.forEach((q) => ops.push({ col: COLLECTIONS.questions, id: q.id, data: q }));
+  (fullData.customQuestions || []).forEach((cq) =>
+    ops.push({ col: COLLECTIONS.customQuestions, id: cq.id, data: cq })
+  );
   fullData.students.forEach((s) => ops.push({ col: COLLECTIONS.students, id: s.id, data: s }));
   fullData.incomeEntries.forEach((e) =>
     ops.push({ col: COLLECTIONS.incomeEntries, id: e.id, data: e })
@@ -394,6 +431,7 @@ export interface LiveSubscriptionCallbacks {
   onStudents: (students: Student[]) => void;
   onCourses: (courses: Course[]) => void;
   onQuestions: (questions: ExamQuestion[]) => void;
+  onCustomQuestions?: (questions: CustomQuestion[]) => void;
   onIncomeEntries: (entries: ProfitLossIncomeEntry[]) => void;
   onSpendEntries: (entries: SpendEntry[]) => void;
   onSettings: (settings: InstituteSettingsDoc) => void;
@@ -447,6 +485,21 @@ export function subscribeToInstituteData(callbacks: LiveSubscriptionCallbacks): 
       (err) => handleErr(OperationType.LIST, COLLECTIONS.questions, err)
     )
   );
+
+  if (callbacks.onCustomQuestions) {
+    unsubscribes.push(
+      onSnapshot(
+        query(collection(db, COLLECTIONS.customQuestions), limit(MAX_LIST_LIMIT)),
+        (snapshot) => {
+          const items = snapshot.docs
+            .map((d) => d.data() as CustomQuestion)
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          callbacks.onCustomQuestions?.(items);
+        },
+        (err) => handleErr(OperationType.LIST, COLLECTIONS.customQuestions, err)
+      )
+    );
+  }
 
   unsubscribes.push(
     onSnapshot(

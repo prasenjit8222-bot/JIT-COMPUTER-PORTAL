@@ -15,7 +15,13 @@ import {
   Eye,
   Download,
   User,
+  BookOpen,
 } from 'lucide-react';
+import {
+  computeSyllabusProgress,
+  getCourseSyllabusModules,
+  getEffectiveCourseForDisplay,
+} from '../../data/adcaSyllabus';
 import { AppData, CourseStatus, FeePayment, Student, StudentType } from '../../types';
 import {
   BackupStats,
@@ -67,6 +73,7 @@ export interface StudentFormPayload {
   certificateDuration?: string;
   certificateGrade?: string;
   certificateIssuedYear?: string;
+  completedSyllabusModules?: string[];
 }
 
 const MONTH_NAMES = [
@@ -147,6 +154,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   const [certificateDuration, setCertificateDuration] = useState('');
   const [certificateGrade, setCertificateGrade] = useState('A+');
   const [certificateIssuedYear, setCertificateIssuedYear] = useState(String(new Date().getFullYear()));
+  const [completedSyllabusModules, setCompletedSyllabusModules] = useState<string[]>([]);
 
   // Preview Certificate Modal & Delete Confirmation Modal
   const [previewStudent, setPreviewStudent] = useState<Student | null>(null);
@@ -392,6 +400,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     setCertificateDuration(firstCourse?.duration.toLowerCase() || '');
     setCertificateGrade('A+');
     setCertificateIssuedYear(String(new Date().getFullYear()));
+    setCompletedSyllabusModules([]);
     setModalOpen(true);
   };
 
@@ -454,6 +463,11 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     setCertificateIssuedYear(
       student.certificateIssuedYear ||
         (student.completionDate ? student.completionDate.slice(0, 4) : String(new Date().getFullYear()))
+    );
+    setCompletedSyllabusModules(
+      Array.isArray(student.completedSyllabusModules)
+        ? [...student.completedSyllabusModules]
+        : []
     );
     setModalOpen(true);
   };
@@ -698,6 +712,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
         certificateDuration.trim() || selectedCourse?.duration.toLowerCase() || undefined,
       certificateGrade: certificateGrade.trim() || 'A+',
       certificateIssuedYear: certificateIssuedYear.trim() || String(new Date().getFullYear()),
+      completedSyllabusModules,
     });
 
     setModalOpen(false);
@@ -1984,6 +1999,70 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                   <option value="Completed">Completed (Auto-generates Certificate No &amp; Certificate)</option>
                 </select>
               </div>
+
+              {/* 8b. Interactive Course Syllabus Completion Checklist (Synced with Student Portal) */}
+              {(() => {
+                const rawCourse = data.courses.find((c) => c.id === courseId);
+                if (!rawCourse) return null;
+                const displayCourse = getEffectiveCourseForDisplay(rawCourse);
+                const modules = getCourseSyllabusModules(displayCourse);
+                if (modules.length === 0) return null;
+                const progress = computeSyllabusProgress(displayCourse, completedSyllabusModules);
+                const toggleModule = (modId: string) => {
+                  setCompletedSyllabusModules((prev) =>
+                    prev.includes(modId) ? prev.filter((x) => x !== modId) : [...prev, modId]
+                  );
+                };
+                return (
+                  <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-[#1E3A8A] uppercase tracking-wide flex items-center gap-1.5">
+                        <BookOpen className="w-4 h-4" />
+                        Course Syllabus Progress ({modules.length} Modules)
+                      </p>
+                      <span className="font-mono-num text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        {progress.completed} / {progress.total} Completed ({progress.percentage}%)
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                        style={{ width: `${progress.percentage}%` }}
+                      />
+                    </div>
+                    <div className="max-h-52 overflow-y-auto space-y-1.5 p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
+                      {modules.map((mod, idx) => {
+                        const checked = completedSyllabusModules.includes(mod.id);
+                        return (
+                          <label
+                            key={mod.id}
+                            className={`flex items-start gap-2.5 px-2.5 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleModule(mod.id)}
+                              className="w-4 h-4 accent-emerald-600 rounded shrink-0 mt-0.5"
+                            />
+                            <span className="leading-snug min-w-0">
+                              <strong className="font-mono-num text-[#1E3A8A] mr-1">
+                                {String(idx + 1).padStart(2, '0')}.
+                              </strong>
+                              <span className="font-semibold">
+                                {mod.titleBn ? `${mod.titleEn} / ${mod.titleBn}` : mod.titleEn}
+                              </span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* 9. Official Certificate Details (Saved Upfront — Auto-Issued on Completed) */}
               <div className="pt-3 border-t border-slate-200 space-y-3.5">

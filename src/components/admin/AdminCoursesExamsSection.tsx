@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, Lock, Unlock, ClipboardCheck, BookOpen, X } from 'lucide-react';
-import { AppData, Course, ExamQuestion } from '../../types';
+import { AppData, Course, CustomQuestion, ExamQuestion } from '../../types';
 import { isStudentLockedByMandatoryExam } from '../../utils/helpers';
+import {
+  getCourseSyllabusModules,
+  getEffectiveCourseForDisplay,
+} from '../../data/adcaSyllabus';
+import { PdfPhotoMcqExtractorCard } from './PdfPhotoMcqExtractorCard';
 
 interface AdminCoursesExamsSectionProps {
   mode: 'courses' | 'exams';
@@ -10,6 +15,8 @@ interface AdminCoursesExamsSectionProps {
   onDeleteCourse: (courseId: string) => void;
   onAddQuestion: (question: Omit<ExamQuestion, 'id'>) => void;
   onDeleteQuestion: (questionId: string) => void;
+  onSaveCustomQuestions?: (items: CustomQuestion[]) => void;
+  onDeleteCustomQuestion?: (questionId: string) => void;
   onTriggerMandatoryExamForCourse: (courseId: string, label: string) => void;
   onToggleGlobalMandatoryLock: (enabled: boolean, label: string) => void;
   onToggleStudentMandatoryLock: (studentId: string, lock: boolean, label?: string) => void;
@@ -23,6 +30,8 @@ export const AdminCoursesExamsSection: React.FC<AdminCoursesExamsSectionProps> =
   onDeleteCourse,
   onAddQuestion,
   onDeleteQuestion,
+  onSaveCustomQuestions,
+  onDeleteCustomQuestion,
   onTriggerMandatoryExamForCourse,
   onToggleGlobalMandatoryLock,
   onToggleStudentMandatoryLock,
@@ -70,7 +79,8 @@ export const AdminCoursesExamsSection: React.FC<AdminCoursesExamsSectionProps> =
     setCourseModalOpen(true);
   };
 
-  const openEditCourseModal = (course: Course) => {
+  const openEditCourseModal = (rawCourse: Course) => {
+    const course = getEffectiveCourseForDisplay(rawCourse);
     setEditingCourseId(course.id);
     setCCode(course.code);
     setCName(course.name);
@@ -156,7 +166,9 @@ export const AdminCoursesExamsSection: React.FC<AdminCoursesExamsSectionProps> =
         </section>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {data.courses.map((course) => {
+          {data.courses.map((rawCourse) => {
+            const course = getEffectiveCourseForDisplay(rawCourse);
+            const syllabusModules = getCourseSyllabusModules(course);
             const enrolledCount = data.students.filter((s) => s.courseId === course.id).length;
             const qCount = data.questions.filter((q) => q.courseId === course.id).length;
             return (
@@ -195,15 +207,43 @@ export const AdminCoursesExamsSection: React.FC<AdminCoursesExamsSectionProps> =
                   <p className="text-sm text-slate-600 mt-2 leading-relaxed">{course.description}</p>
 
                   <div className="mt-4 pt-3.5 border-t border-slate-100">
-                    <p className="text-xs font-semibold text-slate-700 mb-2 flex items-center gap-1.5">
-                      <BookOpen className="w-3.5 h-3.5 text-blue-800" />
-                      Syllabus Topics ({course.syllabus.length})
-                    </p>
-                    <ul className="space-y-1 text-xs text-slate-600">
-                      {course.syllabus.map((t, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="font-mono-num text-slate-400">{String(idx + 1).padStart(2, '0')}.</span>
-                          <span>{t}</span>
+                    <div className="flex items-center justify-between gap-2 mb-2.5">
+                      <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                        <BookOpen className="w-3.5 h-3.5 text-blue-800" />
+                        Syllabus Topics ({syllabusModules.length})
+                      </p>
+                      <span className="font-mono-num text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-900 border border-blue-200">
+                        {syllabusModules.length} Modules
+                      </span>
+                    </div>
+                    <ul className="space-y-2 text-xs text-slate-700">
+                      {syllabusModules.map((mod, idx) => (
+                        <li key={mod.id} className="space-y-1">
+                          <div className="flex items-start gap-2">
+                            <span className="font-mono-num font-semibold text-slate-400 shrink-0">
+                              {String(idx + 1).padStart(2, '0')}.
+                            </span>
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="font-semibold text-slate-900">
+                                {mod.titleBn ? `${mod.titleEn} / ${mod.titleBn}` : mod.titleEn}
+                              </p>
+                              {(mod.detailEn || mod.detailBn) && (
+                                <p className="text-[11px] text-slate-600 leading-relaxed">
+                                  {mod.detailEn}
+                                  {mod.detailBn ? ` (${mod.detailBn})` : ''}
+                                </p>
+                              )}
+                              {mod.subItems && mod.subItems.length > 0 && (
+                                <ul className="pl-3 pt-1 space-y-1 border-l-2 border-blue-100">
+                                  {mod.subItems.map((sub) => (
+                                    <li key={sub.label} className="text-[11px] text-slate-600 leading-relaxed">
+                                      <strong className="text-blue-900">{sub.label}:</strong> {sub.en} ({sub.bn})
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -582,6 +622,14 @@ export const AdminCoursesExamsSection: React.FC<AdminCoursesExamsSectionProps> =
           </div>
         )}
       </section>
+
+      {/* DIRECT PDF / PHOTO -> AUTO BILINGUAL MCQ GENERATOR */}
+      <PdfPhotoMcqExtractorCard
+        savedQuestions={data.customQuestions || []}
+        onSaveAll={(items) => onSaveCustomQuestions?.(items)}
+        onDeleteSaved={(id) => onDeleteCustomQuestion?.(id)}
+        onNotify={onNotify}
+      />
 
       {/* MCQ QUESTION BANK BUILDER */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

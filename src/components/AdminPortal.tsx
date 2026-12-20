@@ -11,7 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import { INSTITUTE_LOGO_IMAGE } from '../data/seedData';
-import { AppData, CertificateConfig, Course, CourseStatus, ExamQuestion } from '../types';
+import {
+  AppData,
+  CertificateConfig,
+  Course,
+  CourseStatus,
+  CustomQuestion,
+  ExamQuestion,
+} from '../types';
 import { BackupStats } from '../utils/helpers';
 import { AdminStudentsSection, StudentFormPayload } from './admin/AdminStudentsSection';
 import { AdminApprovalsSection } from './admin/AdminApprovalsSection';
@@ -32,6 +39,8 @@ interface AdminPortalProps {
   onDeleteCourse: (courseId: string) => void;
   onAddQuestion: (question: Omit<ExamQuestion, 'id'>) => void;
   onDeleteQuestion: (questionId: string) => void;
+  onSaveCustomQuestions: (items: CustomQuestion[]) => void;
+  onDeleteCustomQuestion: (questionId: string) => void;
   onTriggerMandatoryExamForCourse: (courseId: string, label: string) => void;
   onToggleGlobalMandatoryLock: (enabled: boolean, label: string) => void;
   onToggleStudentMandatoryLock: (studentId: string, lock: boolean, label?: string) => void;
@@ -295,6 +304,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = (props) => {
               onDeleteCourse={props.onDeleteCourse}
               onAddQuestion={props.onAddQuestion}
               onDeleteQuestion={props.onDeleteQuestion}
+              onSaveCustomQuestions={props.onSaveCustomQuestions}
+              onDeleteCustomQuestion={props.onDeleteCustomQuestion}
               onTriggerMandatoryExamForCourse={props.onTriggerMandatoryExamForCourse}
               onToggleGlobalMandatoryLock={props.onToggleGlobalMandatoryLock}
               onToggleStudentMandatoryLock={props.onToggleStudentMandatoryLock}

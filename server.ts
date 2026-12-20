@@ -220,6 +220,206 @@ const QUIZ_SCHEMA = {
   },
 };
 
+const EXTRACT_MCQ_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      category: {
+        type: 'string',
+        enum: [
+          'Basic Computer',
+          'Computer Hardware',
+          'MS Office',
+          'General Knowledge',
+          'Googly / Logic',
+        ],
+      },
+      questionEn: {
+        type: 'string',
+        description: 'Clear MCQ question in simple, accurate English.',
+      },
+      questionBn: {
+        type: 'string',
+        description: 'Natural Bengali (বাংলা script) translation of the exact same question. Keep standard acronyms/shortcuts like Ctrl+C, RAM, CPU, MS Excel, PDF in English where natural.',
+      },
+      optionsEn: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Exactly 4 distinct MCQ options in English.',
+      },
+      optionsBn: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Exactly 4 distinct MCQ options in Bengali (বাংলা script) matching the exact same order (index 0–3) as optionsEn.',
+      },
+      correctIndex: {
+        type: 'integer',
+        description: '0-based index (0, 1, 2, or 3) of the single correct option (same for both optionsEn and optionsBn).',
+      },
+      explanationEn: {
+        type: 'string',
+        description: 'Clear 1–2 sentence English explanation of WHY the correct answer is right.',
+      },
+      explanationBn: {
+        type: 'string',
+        description: 'Clear 1–2 sentence Bengali (বাংলা script) explanation of WHY the correct answer is right.',
+      },
+    },
+    required: [
+      'category',
+      'questionEn',
+      'questionBn',
+      'optionsEn',
+      'optionsBn',
+      'correctIndex',
+      'explanationEn',
+      'explanationBn',
+    ],
+  },
+};
+
+const ALLOWED_EXTRACT_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
+function extractInteractionText(interaction: {
+  output_text?: string;
+  steps?: Array<{
+    type?: string;
+    content?: Array<{ type?: string; text?: string }>;
+  }>;
+}): string {
+  const direct = (interaction.output_text || '').trim();
+  if (direct) return direct;
+  if (Array.isArray(interaction.steps)) {
+    let combined = '';
+    for (const step of interaction.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (const part of step.content) {
+          if (part?.type === 'text' && typeof part.text === 'string') {
+            combined += part.text;
+          }
+        }
+      }
+    }
+    return combined.trim();
+  }
+  return '';
+}
+
+function parseJsonArraySafely(rawText: string): unknown {
+  const trimmed = rawText.trim();
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced?.[1]) {
+      return JSON.parse(fenced[1].trim()) as unknown;
+    }
+    const start = trimmed.indexOf('[');
+    const end = trimmed.lastIndexOf(']');
+    if (start !== -1 && end > start) {
+      return JSON.parse(trimmed.slice(start, end + 1)) as unknown;
+    }
+    throw new Error('AI response was not valid JSON.');
+  }
+}
+
+interface CleanCustomQuestion {
+  id: string;
+  questionEn: string;
+  questionBn: string;
+  optionsEn: [string, string, string, string];
+  optionsBn: [string, string, string, string];
+  correctIndex: number;
+  category: QuizCategory;
+  explanationEn: string;
+  explanationBn: string;
+  sourceFileName?: string;
+  createdAt: string;
+}
+
+function sanitizeExtractedQuestions(
+  parsed: unknown,
+  sourceFileName: string
+): CleanCustomQuestion[] {
+  if (!Array.isArray(parsed)) return [];
+  const createdAt = new Date().toISOString();
+  const nonce = Date.now().toString(36);
+  const safeFile = sourceFileName
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const seenHashes = new Set<string>();
+  const results: CleanCustomQuestion[] = [];
+
+  parsed.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const item = raw as Record<string, unknown>;
+    const qEn = typeof item.questionEn === 'string' ? item.questionEn.trim() : '';
+    const qBn = typeof item.questionBn === 'string' ? item.questionBn.trim() : '';
+    const optsEnRaw = Array.isArray(item.optionsEn) ? item.optionsEn : [];
+    const optsBnRaw = Array.isArray(item.optionsBn) ? item.optionsBn : [];
+    const optionsEn = optsEnRaw
+      .slice(0, 4)
+      .map((o) => (typeof o === 'string' ? o.trim() : String(o ?? '').trim()));
+    const optionsBn = optsBnRaw
+      .slice(0, 4)
+      .map((o) => (typeof o === 'string' ? o.trim() : String(o ?? '').trim()));
+
+    const finalQEn = qEn || qBn;
+    const finalQBn = qBn || qEn;
+    if (!finalQEn || !finalQBn) return;
+    if (optionsEn.length !== 4 || optionsEn.some((o) => !o)) return;
+    const normalizedOptionsBn =
+      optionsBn.length === 4 && optionsBn.every(Boolean) ? optionsBn : optionsEn;
+
+    const h = hashQuestionText(finalQEn);
+    if (seenHashes.has(h)) return;
+    seenHashes.add(h);
+
+    const rawIdx = Number(item.correctIndex);
+    const correctIndex =
+      Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx <= 3 ? rawIdx : 0;
+    const rawExpEn =
+      typeof item.explanationEn === 'string' ? item.explanationEn.trim() : '';
+    const rawExpBn =
+      typeof item.explanationBn === 'string' ? item.explanationBn.trim() : '';
+
+    results.push({
+      id: `cq-${nonce}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      questionEn: finalQEn.slice(0, 780),
+      questionBn: finalQBn.slice(0, 980),
+      optionsEn: [
+        optionsEn[0].slice(0, 240),
+        optionsEn[1].slice(0, 240),
+        optionsEn[2].slice(0, 240),
+        optionsEn[3].slice(0, 240),
+      ],
+      optionsBn: [
+        normalizedOptionsBn[0].slice(0, 240),
+        normalizedOptionsBn[1].slice(0, 240),
+        normalizedOptionsBn[2].slice(0, 240),
+        normalizedOptionsBn[3].slice(0, 240),
+      ],
+      correctIndex,
+      category: normalizeCategory(item.category, idx),
+      explanationEn: (rawExpEn || `Correct answer: ${optionsEn[correctIndex]}.`).slice(0, 1180),
+      explanationBn: (
+        rawExpBn || `সঠিক উত্তর: ${normalizedOptionsBn[correctIndex]}.`
+      ).slice(0, 1480),
+      ...(safeFile ? { sourceFileName: safeFile } : {}),
+      createdAt,
+    });
+  });
+
+  return results;
+}
+
 function sanitizeBatch(
   parsed: unknown,
   nonce: string,
@@ -344,7 +544,124 @@ async function generateBatchFromGemini(params: {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '20mb' }));
+
+  app.post('/api/extract-mcqs', async (req, res) => {
+    try {
+      if (!ai || !process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'GEMINI_API_KEY is not configured on the server.',
+        });
+        return;
+      }
+
+      const rawBase64 =
+        typeof req.body?.fileDataBase64 === 'string'
+          ? req.body.fileDataBase64.trim()
+          : '';
+      const rawMime =
+        typeof req.body?.mimeType === 'string'
+          ? req.body.mimeType.trim().toLowerCase()
+          : '';
+      const fileName =
+        typeof req.body?.fileName === 'string' && req.body.fileName.trim()
+          ? req.body.fileName.trim().slice(0, 120)
+          : 'uploaded-file';
+
+      if (!rawBase64 || !ALLOWED_EXTRACT_MIME_TYPES.has(rawMime)) {
+        res.status(400).json({
+          error: 'Please upload a valid PDF, JPG, PNG, or WEBP file.',
+        });
+        return;
+      }
+
+      const cleanBase64 = rawBase64.includes(',')
+        ? rawBase64.slice(rawBase64.indexOf(',') + 1).trim()
+        : rawBase64;
+      if (!cleanBase64 || cleanBase64.length > 19 * 1024 * 1024) {
+        res.status(413).json({
+          error: 'Uploaded file is too large. Please keep files under 14 MB.',
+        });
+        return;
+      }
+
+      const filePart =
+        rawMime === 'application/pdf'
+          ? {
+              type: 'document' as const,
+              data: cleanBase64,
+              mime_type: 'application/pdf' as const,
+            }
+          : {
+              type: 'image' as const,
+              data: cleanBase64,
+              mime_type: rawMime as 'image/jpeg' | 'image/png' | 'image/webp',
+            };
+
+      const prompt = [
+        'Carefully read ALL text, notes, diagrams, tables, or questions inside the attached PDF or photo.',
+        'Extract existing MCQs OR generate high-quality exam-ready MCQs directly from the uploaded study material.',
+        'Generate up to 20 clear, unambiguous, factually accurate MCQs (if the file contains fewer facts or questions, extract as many accurate MCQs as the content genuinely supports).',
+        'For EVERY MCQ, provide BOTH languages side-by-side in the EXACT same option order:',
+        '- "questionEn" (English) AND "questionBn" (natural Bengali / বাংলা script)',
+        '- "optionsEn" (exactly 4 distinct English options) AND "optionsBn" (exactly 4 distinct Bengali options matching index 0–3)',
+        '- "correctIndex" (0, 1, 2, or 3)',
+        '- "category" (strictly one of: "Basic Computer", "Computer Hardware", "MS Office", "General Knowledge", "Googly / Logic")',
+        '- "explanationEn" (1–2 sentence English explanation of WHY the answer is correct) AND "explanationBn" (1–2 sentence Bengali explanation)',
+        'Keep standard computer shortcuts/acronyms like Ctrl+C, RAM, CPU, BIOS, MS Excel, PDF in English where natural inside Bengali text.',
+      ].join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: [filePart, { type: 'text' as const, text: prompt }],
+        system_instruction:
+          'You are an experienced bilingual (English & Bengali) Indian computer institute examiner. Extract or generate strictly factual, accurate MCQs from the attached study material and return ONLY a valid JSON array matching the provided JSON schema.',
+        generation_config: {
+          thinking_level: 'low',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: EXTRACT_MCQ_SCHEMA,
+        },
+        store: false,
+      });
+
+      const rawText = extractInteractionText(
+        interaction as {
+          output_text?: string;
+          steps?: Array<{
+            type?: string;
+            content?: Array<{ type?: string; text?: string }>;
+          }>;
+        }
+      );
+      if (!rawText) {
+        res.status(502).json({
+          error: 'No questions were returned by the AI model. Try a clearer image or PDF.',
+        });
+        return;
+      }
+
+      const parsed = parseJsonArraySafely(rawText);
+      const questions = sanitizeExtractedQuestions(parsed, fileName);
+
+      if (questions.length === 0) {
+        res.status(502).json({
+          error: 'Could not extract valid bilingual MCQs from this file. Please try a clearer PDF or photo.',
+        });
+        return;
+      }
+
+      res.json({ questions, count: questions.length, fileName });
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to extract MCQs from the uploaded file.';
+      res.status(500).json({ error: message });
+    }
+  });
 
   app.post('/api/generate-quiz', async (req, res) => {
     try {
@@ -391,19 +708,29 @@ async function startServer() {
           : Math.random().toString(36).slice(2, 8);
       const nonce = `${clientSeed}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
-      // Primary generation: 15 fresh questions across 5 exact topics (3 each)
+      const rawCount = Number(req.body?.count);
+      const requestedCount = Number.isFinite(rawCount)
+        ? Math.min(15, Math.max(1, Math.round(rawCount)))
+        : 15;
+
+      const distributionNote =
+        requestedCount === 15
+          ? [
+              'Exact category distribution (total = 15):',
+              '- 3 questions with category "Basic Computer" (operating systems, files, internet, cyber safety, number systems, software)',
+              '- 3 questions with category "Computer Hardware" (CPU, RAM, Motherboard, SSD/HDD, Ports like HDMI/VGA/RJ-45, SMPS, BIOS, CMOS, Peripherals, cooling)',
+              '- 3 questions with category "MS Office" (MS Word, MS Excel formulas/functions, MS PowerPoint shortcuts/views)',
+              '- 3 questions with category "General Knowledge" (India, West Bengal, science, geography, inventions, technology)',
+              '- 3 questions with category "Googly / Logic" (fun tricky riddles, lateral-thinking googly questions, number series, logical reasoning)',
+            ].join('\n')
+          : `Generate exactly ${requestedCount} fresh mixed questions balanced across "Basic Computer", "Computer Hardware", "MS Office", "General Knowledge", and "Googly / Logic".`;
+
+      // Primary generation: requestedCount fresh questions across all 5 topics
       const rawBatch = await generateBatchFromGemini({
         language,
         courseName,
-        count: 15,
-        distributionNote: [
-          'Exact category distribution (total = 15):',
-          '- 3 questions with category "Basic Computer" (operating systems, files, internet, cyber safety, number systems, software)',
-          '- 3 questions with category "Computer Hardware" (CPU, RAM, Motherboard, SSD/HDD, Ports like HDMI/VGA/RJ-45, SMPS, BIOS, CMOS, Peripherals, cooling)',
-          '- 3 questions with category "MS Office" (MS Word, MS Excel formulas/functions, MS PowerPoint shortcuts/views)',
-          '- 3 questions with category "General Knowledge" (India, West Bengal, science, geography, inventions, technology)',
-          '- 3 questions with category "Googly / Logic" (fun tricky riddles, lateral-thinking googly questions, number series, logical reasoning)',
-        ].join('\n'),
+        count: requestedCount,
+        distributionNote,
         avoidQuestions,
         nonce,
       });
@@ -418,8 +745,8 @@ async function startServer() {
       );
 
       // Strict anti-repeat top-up if any duplicates were filtered out
-      if (collected.length < 15) {
-        const missingCount = 15 - collected.length;
+      if (collected.length < requestedCount) {
+        const missingCount = requestedCount - collected.length;
         const catCounts: Record<QuizCategory, number> = {
           'Basic Computer': 0,
           'Computer Hardware': 0,
@@ -454,7 +781,7 @@ async function startServer() {
           courseName,
           count: missingCount,
           distributionNote:
-            missingLines.length > 0
+            requestedCount === 15 && missingLines.length > 0
               ? `Exact category distribution (total = ${missingCount}):\n${missingLines.join('\n')}`
               : `Generate ${missingCount} mixed questions across Basic Computer, Computer Hardware, MS Office, General Knowledge, and Googly / Logic.`,
           avoidQuestions: topUpAvoid,
@@ -479,7 +806,7 @@ async function startServer() {
         return;
       }
 
-      const finalQuestions = shuffle(collected.slice(0, 15));
+      const finalQuestions = shuffle(collected.slice(0, requestedCount));
       res.json({ questions: finalQuestions, source: 'ai', language });
     } catch (err: unknown) {
       const message =

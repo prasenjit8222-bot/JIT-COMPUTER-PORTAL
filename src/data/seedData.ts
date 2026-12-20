@@ -1,4 +1,5 @@
 import { AppData } from '../types';
+import { ADCA_DESCRIPTION, ADCA_SYLLABUS_LINES } from './adcaSyllabus';
 
 export const CAMPUS_LAB_IMAGE = '/src/assets/images/jit_campus_lab_1795068829238.jpg';
 export const INSTITUTE_LOGO_IMAGE = '/assets/aistudio/image_d538eeeb.png';
@@ -10,6 +11,7 @@ export const INITIAL_APP_DATA: AppData = {
   globalMandatoryExamLabel: '3-Month Mandatory Quarterly Exam',
   incomeEntries: [],
   spendEntries: [],
+  customQuestions: [],
   instituteContact: {
     phone: '+91 8961260151',
     whatsapp: '918961260151',
@@ -54,16 +56,8 @@ export const INITIAL_APP_DATA: AppData = {
       code: 'ADCA',
       name: 'Advanced Diploma in Computer Applications',
       duration: '12 Months',
-      description:
-        'Comprehensive 1-year job-ready diploma combining office productivity, Tally Prime with GST, graphic design, and web basics.',
-      syllabus: [
-        'Complete MS Office Suite & Advanced Excel Automation',
-        'Tally Prime with GST Return Filing (GSTR-1 & GSTR-3B)',
-        'Adobe Photoshop & CorelDRAW Graphic Design',
-        'HTML5, CSS3 & Static Website Designing',
-        'Python Programming Fundamentals & Logic Building',
-        'Live Capstone Project & Viva Assessment',
-      ],
+      description: ADCA_DESCRIPTION,
+      syllabus: ADCA_SYLLABUS_LINES,
     },
     {
       id: 'course-tally',

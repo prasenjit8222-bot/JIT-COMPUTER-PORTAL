@@ -1,4 +1,9 @@
-import { ExamQuestion, QuizCategory, QuizLanguage } from '../types';
+import {
+  CustomQuestion,
+  ExamQuestion,
+  QuizCategory,
+  QuizLanguage,
+} from '../types';
 import {
   buildFallback15Quiz,
   hashQuestionText,
@@ -102,19 +107,85 @@ function shuffle<T>(arr: T[]): T[] {
   return copy;
 }
 
+function selectBalancedCustomQuestions(
+  pool: CustomQuestion[],
+  maxPick: number
+): CustomQuestion[] {
+  if (pool.length === 0 || maxPick <= 0) return [];
+  const shuffledPool = shuffle(pool);
+  const buckets = new Map<QuizCategory, CustomQuestion[]>();
+  shuffledPool.forEach((q) => {
+    const list = buckets.get(q.category) || [];
+    list.push(q);
+    buckets.set(q.category, list);
+  });
+
+  const picked: CustomQuestion[] = [];
+  const categories = shuffle(Array.from(buckets.keys()));
+  let added = true;
+  while (picked.length < maxPick && added) {
+    added = false;
+    for (const cat of categories) {
+      if (picked.length >= maxPick) break;
+      const list = buckets.get(cat);
+      if (list && list.length > 0) {
+        picked.push(list.shift()!);
+        added = true;
+      }
+    }
+  }
+  return picked;
+}
+
+function customToExamQuestion(
+  custom: CustomQuestion,
+  language: QuizLanguage,
+  courseId: string
+): ExamQuestion {
+  const useBn = language === 'bn';
+  const questionText = (useBn ? custom.questionBn : custom.questionEn) || custom.questionEn;
+  const rawOptions =
+    useBn && Array.isArray(custom.optionsBn) && custom.optionsBn.length === 4 && custom.optionsBn.every(Boolean)
+      ? custom.optionsBn
+      : custom.optionsEn;
+  const safeIndex =
+    Number.isInteger(custom.correctIndex) &&
+    custom.correctIndex >= 0 &&
+    custom.correctIndex <= 3
+      ? custom.correctIndex
+      : 0;
+  const explanationText =
+    (useBn ? custom.explanationBn : custom.explanationEn)?.trim() ||
+    `${useBn ? 'সঠিক উত্তর: ' : 'Correct answer: '}${rawOptions[safeIndex]}.`;
+
+  return randomizeQuestionOptions({
+    id: `custom-${custom.id}`,
+    courseId,
+    category: custom.category,
+    question: questionText,
+    options: [rawOptions[0], rawOptions[1], rawOptions[2], rawOptions[3]],
+    correctIndex: safeIndex,
+    points: 10,
+    explanation: explanationText,
+  });
+}
+
 export interface GeneratedQuizResult {
   questions: ExamQuestion[];
   source: 'ai' | 'bank';
   language: QuizLanguage;
   newHashes: string[];
   newSnippets: string[];
+  newSeenQuestionIds: string[];
+  customPoolReset: boolean;
+  customCount: number;
 }
 
 /**
  * Generates 15 brand-new, unique MCQs in English or Bengali (বাংলা) with explanations.
- * - Combines per-student seen history from Firebase Firestore + localStorage fallback.
- * - Passes recent snippets & hashes to /api/generate-quiz (Gemini API).
- * - Filters out any duplicate questions before display and auto-replaces them so no seen question repeats.
+ * - Hybrid Engine: mixes fresh unseen questions from Admin's Firestore `customQuestions` bank
+ *   (skipping IDs already in `seenQuestionIds` until the pool is exhausted) with fresh
+ *   dynamically generated Gemini AI questions across all 5 topics.
  * - Shuffles both question order and A/B/C/D option order on every attempt.
  */
 export async function generateDynamic15Quiz(params: {
@@ -124,6 +195,8 @@ export async function generateDynamic15Quiz(params: {
   courseName?: string;
   firestoreSeenHashes?: string[];
   firestoreSeenSnippets?: string[];
+  customQuestions?: CustomQuestion[];
+  seenQuestionIds?: string[];
 }): Promise<GeneratedQuizResult> {
   const {
     studentId,
@@ -132,6 +205,8 @@ export async function generateDynamic15Quiz(params: {
     courseName,
     firestoreSeenHashes = [],
     firestoreSeenSnippets = [],
+    customQuestions = [],
+    seenQuestionIds = [],
   } = params;
 
   const localSeen = readLocalSeen(studentId);
@@ -146,140 +221,185 @@ export async function generateDynamic15Quiz(params: {
   const defaultExpPrefix =
     language === 'bn' ? 'সঠিক উত্তর: ' : 'Correct answer: ';
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 32000);
-    const response = await fetch('/api/generate-quiz', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        language,
-        courseId,
-        courseName: courseName || 'Computer Training',
-        avoidQuestions: mergedSnippets,
-        avoidHashes: mergedHashes,
-        randomSeed,
-      }),
-      signal: controller.signal,
-    });
-    window.clearTimeout(timeoutId);
+  // 1. Pick fresh unseen Admin customQuestions (up to 7 per 15-question hybrid quiz)
+  const validCustom = customQuestions.filter(
+    (q) =>
+      q &&
+      typeof q.id === 'string' &&
+      Boolean(q.questionEn) &&
+      Array.isArray(q.optionsEn) &&
+      q.optionsEn.length === 4
+  );
+  const seenIdSet = new Set<string>(seenQuestionIds);
+  const unseenCustom = validCustom.filter((q) => !seenIdSet.has(q.id));
+  const customPoolReset = validCustom.length > 0 && unseenCustom.length === 0;
+  const candidatePool = customPoolReset ? validCustom : unseenCustom;
+  const pickedCustomRaw = selectBalancedCustomQuestions(
+    candidatePool,
+    Math.min(7, candidatePool.length)
+  );
+  const selectedCustomExams: ExamQuestion[] = pickedCustomRaw.map((cq) =>
+    customToExamQuestion(cq, language, courseId)
+  );
+  const newSeenQuestionIds = pickedCustomRaw.map((cq) => cq.id);
 
-    if (response.ok) {
-      const payload = (await response.json()) as {
-        questions?: ExamQuestion[];
-        source?: 'ai';
-      };
-      if (Array.isArray(payload.questions) && payload.questions.length > 0) {
-        const batchSeen = new Set<string>(seenHashSet);
-        const batchSnippets = [...mergedSnippets];
-        const deduped: ExamQuestion[] = [];
+  // Track chosen custom questions so live AI never duplicates them
+  const batchSeen = new Set<string>(seenHashSet);
+  const batchSnippets = [...mergedSnippets];
+  selectedCustomExams.forEach((q) => {
+    batchSeen.add(hashQuestionText(q.question));
+    batchSnippets.unshift(q.question.slice(0, 110));
+  });
+  const apiAvoidHashes = Array.from(batchSeen).slice(0, 400);
+  const apiAvoidSnippets = Array.from(new Set(batchSnippets)).slice(0, 60);
 
-        payload.questions.forEach((raw) => {
-          if (deduped.length >= 15) return;
-          if (!raw?.question || !Array.isArray(raw.options) || raw.options.length !== 4) {
-            return;
-          }
-          const h = hashQuestionText(raw.question);
-          if (batchSeen.has(h) || isTooSimilar(raw.question, batchSnippets)) return;
-          batchSeen.add(h);
-          batchSnippets.push(raw.question.slice(0, 110));
-          const safeIndex =
-            Number.isInteger(raw.correctIndex) &&
-            raw.correctIndex >= 0 &&
-            raw.correctIndex <= 3
-              ? raw.correctIndex
-              : 0;
-          const explanation =
-            typeof raw.explanation === 'string' && raw.explanation.trim()
-              ? raw.explanation.trim()
-              : `${defaultExpPrefix}${raw.options[safeIndex]}.`;
-          deduped.push(
-            randomizeQuestionOptions({
-              ...raw,
-              correctIndex: safeIndex,
-              points: 10,
-              explanation,
-            })
-          );
-        });
+  const remainingNeed = Math.max(0, 15 - selectedCustomExams.length);
+  const collected: ExamQuestion[] = [...selectedCustomExams];
+  let usedAi = false;
 
-        // Auto-replace any filtered duplicates so the student always gets exactly 15 unique questions
-        if (deduped.length < 15) {
-          const targets: Array<{ category: QuizCategory; count: number }> = [
-            { category: 'Basic Computer', count: 3 },
-            { category: 'Computer Hardware', count: 3 },
-            { category: 'MS Office', count: 3 },
-            { category: 'General Knowledge', count: 3 },
-            { category: 'Googly / Logic', count: 3 },
-          ];
-          const existingCats: Record<QuizCategory, number> = {
-            'Basic Computer': 0,
-            'Computer Hardware': 0,
-            'MS Office': 0,
-            'General Knowledge': 0,
-            'Googly / Logic': 0,
-          };
-          deduped.forEach((q) => {
-            const cat = q.category || 'Basic Computer';
-            existingCats[cat] += 1;
-          });
-
-          for (const { category, count } of targets) {
-            if (deduped.length >= 15) break;
-            const need = Math.min(15 - deduped.length, Math.max(0, count - existingCats[category]));
-            if (need > 0) {
-              deduped.push(
-                ...pickReplacementFallbackQuestions(
-                  language,
-                  courseId,
-                  category,
-                  need,
-                  batchSeen
-                )
-              );
-            }
-          }
-
-          if (deduped.length < 15) {
-            deduped.push(
-              ...pickReplacementFallbackQuestions(
-                language,
-                courseId,
-                'Basic Computer',
-                15 - deduped.length,
-                batchSeen
-              )
-            );
-          }
-        }
-
-        const finalQuestions = shuffle(deduped.slice(0, 15));
-        const newHashes = finalQuestions.map((q) => hashQuestionText(q.question));
-        const newSnippets = finalQuestions.map((q) => q.question.slice(0, 110));
-        saveLocalSeen(studentId, newHashes, newSnippets);
-
-        return {
-          questions: finalQuestions,
-          source: 'ai',
+  // 2. Fetch fresh dynamically generated AI questions for remaining slots
+  if (remainingNeed > 0) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 32000);
+      const response = await fetch('/api/generate-quiz', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           language,
-          newHashes,
-          newSnippets,
+          courseId,
+          courseName: courseName || 'Computer Training',
+          count: remainingNeed,
+          avoidQuestions: apiAvoidSnippets,
+          avoidHashes: apiAvoidHashes,
+          randomSeed,
+        }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeoutId);
+
+      if (response.ok) {
+        const payload = (await response.json()) as {
+          questions?: ExamQuestion[];
+          source?: 'ai';
         };
+        if (Array.isArray(payload.questions) && payload.questions.length > 0) {
+          usedAi = true;
+          payload.questions.forEach((raw) => {
+            if (collected.length >= 15) return;
+            if (!raw?.question || !Array.isArray(raw.options) || raw.options.length !== 4) {
+              return;
+            }
+            const h = hashQuestionText(raw.question);
+            if (batchSeen.has(h) || isTooSimilar(raw.question, batchSnippets)) return;
+            batchSeen.add(h);
+            batchSnippets.push(raw.question.slice(0, 110));
+            const safeIndex =
+              Number.isInteger(raw.correctIndex) &&
+              raw.correctIndex >= 0 &&
+              raw.correctIndex <= 3
+                ? raw.correctIndex
+                : 0;
+            const explanation =
+              typeof raw.explanation === 'string' && raw.explanation.trim()
+                ? raw.explanation.trim()
+                : `${defaultExpPrefix}${raw.options[safeIndex]}.`;
+            collected.push(
+              randomizeQuestionOptions({
+                ...raw,
+                correctIndex: safeIndex,
+                points: 10,
+                explanation,
+              })
+            );
+          });
+        }
       }
+    } catch {
+      // Offline / timeout / API unavailable — fall back seamlessly to randomized bilingual bank
     }
-  } catch {
-    // Offline / timeout / API unavailable — fall back seamlessly to randomized bilingual bank
   }
 
-  const fallback = buildFallback15Quiz(language, courseId, seenHashSet);
-  const newHashes = fallback.map((q) => hashQuestionText(q.question));
-  const newSnippets = fallback.map((q) => q.question.slice(0, 110));
+  // 3. Auto-fill any remaining slots up to 15 from randomized bilingual fallback bank
+  if (collected.length < 15) {
+    if (selectedCustomExams.length === 0 && !usedAi) {
+      const fallback = buildFallback15Quiz(language, courseId, seenHashSet);
+      const newHashes = fallback.map((q) => hashQuestionText(q.question));
+      const newSnippets = fallback.map((q) => q.question.slice(0, 110));
+      saveLocalSeen(studentId, newHashes, newSnippets);
+      return {
+        questions: fallback,
+        source: 'bank',
+        language,
+        newHashes,
+        newSnippets,
+        newSeenQuestionIds,
+        customPoolReset,
+        customCount: 0,
+      };
+    }
+
+    const targets: Array<{ category: QuizCategory; count: number }> = [
+      { category: 'Basic Computer', count: 3 },
+      { category: 'Computer Hardware', count: 3 },
+      { category: 'MS Office', count: 3 },
+      { category: 'General Knowledge', count: 3 },
+      { category: 'Googly / Logic', count: 3 },
+    ];
+    const existingCats: Record<QuizCategory, number> = {
+      'Basic Computer': 0,
+      'Computer Hardware': 0,
+      'MS Office': 0,
+      'General Knowledge': 0,
+      'Googly / Logic': 0,
+    };
+    collected.forEach((q) => {
+      const cat = q.category || 'Basic Computer';
+      existingCats[cat] += 1;
+    });
+
+    for (const { category, count } of targets) {
+      if (collected.length >= 15) break;
+      const need = Math.min(15 - collected.length, Math.max(0, count - existingCats[category]));
+      if (need > 0) {
+        collected.push(
+          ...pickReplacementFallbackQuestions(
+            language,
+            courseId,
+            category,
+            need,
+            batchSeen
+          )
+        );
+      }
+    }
+
+    if (collected.length < 15) {
+      collected.push(
+        ...pickReplacementFallbackQuestions(
+          language,
+          courseId,
+          'Basic Computer',
+          15 - collected.length,
+          batchSeen
+        )
+      );
+    }
+  }
+
+  const finalQuestions = shuffle(collected.slice(0, 15));
+  const newHashes = finalQuestions.map((q) => hashQuestionText(q.question));
+  const newSnippets = finalQuestions.map((q) => q.question.slice(0, 110));
   saveLocalSeen(studentId, newHashes, newSnippets);
+
   return {
-    questions: fallback,
-    source: 'bank',
+    questions: finalQuestions,
+    source: usedAi ? 'ai' : 'bank',
     language,
     newHashes,
     newSnippets,
+    newSeenQuestionIds,
+    customPoolReset,
+    customCount: selectedCustomExams.length,
   };
 }

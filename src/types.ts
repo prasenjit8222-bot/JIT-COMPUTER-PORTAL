@@ -71,6 +71,20 @@ export interface ExamQuestion {
   explanation?: string;
 }
 
+export interface CustomQuestion {
+  id: string;
+  questionEn: string;
+  questionBn: string;
+  optionsEn: [string, string, string, string];
+  optionsBn: [string, string, string, string];
+  correctIndex: number;
+  category: QuizCategory;
+  explanationEn: string;
+  explanationBn: string;
+  sourceFileName?: string;
+  createdAt: string;
+}
+
 export interface ExamSubmission {
   id: string;
   examTitle: string;
@@ -122,6 +136,8 @@ export interface Student {
   mandatoryExamClearedGlobalAt?: string; // ISO timestamp/date matching globalMandatoryExamTriggeredAt
   seenQuizHashes?: string[]; // Per-student hashes of previously asked quiz questions (anti-repeat)
   seenQuizSnippets?: string[]; // Recent question snippets sent to generator to prevent repeats
+  seenQuestionIds?: string[]; // IDs of Admin customQuestions already shown to this student
+  completedSyllabusModules?: string[]; // Completed syllabus module IDs synced across Student & Admin
   awardDownloads?: Record<string, string>; // One-time award certificate download dates keyed by e.g. "year_2026" or "month_2026-12"
   // Official Certificate Fields (auto-populated & locked when status = Completed)
   photoDataUrl?: string; // Passport-size student photo (data URL)
@@ -186,6 +202,7 @@ export interface AppData {
   courses: Course[];
   students: Student[];
   questions: ExamQuestion[];
+  customQuestions: CustomQuestion[];
   certificateConfig: CertificateConfig;
   instituteContact: InstituteContact;
   incomeEntries: ProfitLossIncomeEntry[];

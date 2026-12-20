@@ -1,5 +1,6 @@
 import {
   AppData,
+  CustomQuestion,
   DayOfWeek,
   FeePayment,
   ProfitLossIncomeEntry,
@@ -95,6 +96,12 @@ export function normalizeStudent(raw: Student): Student {
       : undefined,
     seenQuizSnippets: Array.isArray(raw.seenQuizSnippets)
       ? raw.seenQuizSnippets.filter((s) => typeof s === 'string')
+      : undefined,
+    seenQuestionIds: Array.isArray(raw.seenQuestionIds)
+      ? Array.from(new Set(raw.seenQuestionIds.filter((id) => typeof id === 'string')))
+      : undefined,
+    completedSyllabusModules: Array.isArray(raw.completedSyllabusModules)
+      ? Array.from(new Set(raw.completedSyllabusModules.filter((m) => typeof m === 'string')))
       : undefined,
     awardDownloads:
       raw.awardDownloads && typeof raw.awardDownloads === 'object'
@@ -239,6 +246,17 @@ function mergeAppDataRecords(
     });
   });
 
+  // Merge Admin custom bilingual questions cleanly
+  const customQuestionById = new Map<string, CustomQuestion>();
+  sources.forEach((src) => {
+    if (!Array.isArray(src.customQuestions)) return;
+    src.customQuestions.forEach((q) => {
+      if (q && q.id && q.questionEn && !customQuestionById.has(q.id)) {
+        customQuestionById.set(q.id, q);
+      }
+    });
+  });
+
   // Merge income entries cleanly by sourceKey/id without silently mutating/creating entries on load
   const incomeByKey = new Map<string, ProfitLossIncomeEntry>();
   sources.forEach((src) => {
@@ -288,6 +306,9 @@ function mergeAppDataRecords(
     courses: Array.from(courseById.values()),
     students: Array.from(studentById.values()),
     questions: Array.from(questionById.values()),
+    customQuestions: Array.from(customQuestionById.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    ),
     incomeEntries: Array.from(incomeByKey.values()).sort((a, b) => b.date.localeCompare(a.date)),
     spendEntries: Array.from(spendById.values()).sort((a, b) => b.date.localeCompare(a.date)),
     instituteContact: INITIAL_APP_DATA.instituteContact,

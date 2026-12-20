@@ -44,7 +44,7 @@ service cloud.firestore {
           'mandatoryExamLabel', 'lastQuarterlyExamDate', 'mandatoryExamClearedGlobalAt',
           'photoDataUrl', 'certificateNo', 'certificateDuration', 'certificateGrade',
           'certificateIssuedYear', 'notifications', 'seenQuizHashes', 'seenQuizSnippets',
-          'awardDownloads'
+          'seenQuestionIds', 'completedSyllabusModules', 'awardDownloads'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
@@ -88,6 +88,8 @@ service cloud.firestore {
         isOptList(data, 'notifications', 100) &&
         isOptList(data, 'seenQuizHashes', 400) &&
         isOptList(data, 'seenQuizSnippets', 60) &&
+        isOptList(data, 'seenQuestionIds', 500) &&
+        isOptList(data, 'completedSyllabusModules', 60) &&
         (!( 'awardDownloads' in data ) || data.awardDownloads is map);
     }
 
@@ -111,6 +113,32 @@ service cloud.firestore {
         data.options is list && data.options.size() == 4 && data.options[0] is string &&
         data.correctIndex is number && data.correctIndex >= 0 && data.correctIndex <= 3 &&
         data.points is number && data.points >= 0 && data.points <= 100;
+    }
+
+    function isValidCustomQuestion(data) {
+      return data.keys().hasAll([
+          'id', 'questionEn', 'questionBn', 'optionsEn', 'optionsBn',
+          'correctIndex', 'category', 'explanationEn', 'explanationBn', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'questionEn', 'questionBn', 'optionsEn', 'optionsBn',
+          'correctIndex', 'category', 'explanationEn', 'explanationBn',
+          'sourceFileName', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 160 &&
+        data.questionEn is string && data.questionEn.size() >= 1 && data.questionEn.size() <= 800 &&
+        data.questionBn is string && data.questionBn.size() >= 1 && data.questionBn.size() <= 1000 &&
+        data.optionsEn is list && data.optionsEn.size() == 4 &&
+        data.optionsBn is list && data.optionsBn.size() == 4 &&
+        data.correctIndex is number && data.correctIndex >= 0 && data.correctIndex <= 3 &&
+        data.category in [
+          'Basic Computer', 'Computer Hardware', 'MS Office',
+          'General Knowledge', 'Googly / Logic'
+        ] &&
+        data.explanationEn is string && data.explanationEn.size() <= 1200 &&
+        data.explanationBn is string && data.explanationBn.size() <= 1500 &&
+        isOptString(data, 'sourceFileName', 200) &&
+        data.createdAt is string && data.createdAt.size() <= 64;
     }
 
     function isValidIncomeEntry(data) {
@@ -182,6 +210,13 @@ service cloud.firestore {
       allow get: if isValidId(questionId);
       allow list: if true;
       allow create, update: if isValidId(questionId) && isValidQuestion(incoming());
+      allow delete: if isValidId(questionId);
+    }
+
+    match /customQuestions/{questionId} {
+      allow get: if isValidId(questionId);
+      allow list: if true;
+      allow create, update: if isValidId(questionId) && isValidCustomQuestion(incoming());
       allow delete: if isValidId(questionId);
     }
 

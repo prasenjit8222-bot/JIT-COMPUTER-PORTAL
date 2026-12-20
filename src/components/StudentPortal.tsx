@@ -53,6 +53,11 @@ import {
 } from '../utils/awards';
 import { downloadAwardCertificatePDF } from '../utils/awardCertificate';
 import { generateDynamic15Quiz } from '../services/quizService';
+import {
+  computeSyllabusProgress,
+  getCourseSyllabusModules,
+  getEffectiveCourseForDisplay,
+} from '../data/adcaSyllabus';
 import { CertificateRenderer } from './CertificateRenderer';
 
 const QUIZ_CATEGORY_STYLES: Record<QuizCategory, string> = {
@@ -79,13 +84,24 @@ interface StudentPortalProps {
     studentId: string,
     submission: ExamSubmission,
     unlockMandatory: boolean,
-    seenMeta?: { hashes: string[]; snippets: string[] }
+    seenMeta?: {
+      hashes: string[];
+      snippets: string[];
+      seenQuestionIds?: string[];
+      customPoolReset?: boolean;
+    }
   ) => void;
   onRecordAwardDownload: (studentId: string, awardKey: string) => void;
   onRecordSeenQuestions?: (
     studentId: string,
-    seenMeta: { hashes: string[]; snippets: string[] }
+    seenMeta: {
+      hashes: string[];
+      snippets: string[];
+      seenQuestionIds?: string[];
+      customPoolReset?: boolean;
+    }
   ) => void;
+  onToggleSyllabusModule?: (studentId: string, moduleId: string) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', title: string, description?: string) => void;
 }
 
@@ -98,12 +114,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   onSubmitExam,
   onRecordAwardDownload,
   onRecordSeenQuestions,
+  onToggleSyllabusModule,
   onNotify,
 }) => {
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [selectedLanguage, setSelectedLanguage] = useState<QuizLanguage>('en');
   const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
   const [syllabusOpen, setSyllabusOpen] = useState(false);
+  const [syllabusLang, setSyllabusLang] = useState<'both' | 'en' | 'bn'>('both');
   const [downloadingAwardKey, setDownloadingAwardKey] = useState<string | null>(null);
   const [examInProgress, setExamInProgress] = useState<{
     isMandatory: boolean;
@@ -113,6 +131,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     source: 'ai' | 'bank';
     newHashes: string[];
     newSnippets: string[];
+    newSeenQuestionIds?: string[];
+    customPoolReset?: boolean;
   } | null>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [lastResult, setLastResult] = useState<{
@@ -130,9 +150,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     answers: Record<string, number>;
   } | null>(null);
 
-  const course = useMemo(
-    () => data.courses.find((c) => c.id === student.courseId),
-    [data.courses, student.courseId]
+  const course = useMemo(() => {
+    const found = data.courses.find((c) => c.id === student.courseId);
+    return found ? getEffectiveCourseForDisplay(found) : undefined;
+  }, [data.courses, student.courseId]);
+
+  const syllabusModules = useMemo(
+    () => (course ? getCourseSyllabusModules(course) : []),
+    [course]
+  );
+
+  const syllabusProgress = useMemo(
+    () =>
+      course
+        ? computeSyllabusProgress(course, student.completedSyllabusModules)
+        : { completed: 0, total: 0, percentage: 0 },
+    [course, student.completedSyllabusModules]
   );
 
   const overallExamStats = useMemo(
@@ -228,12 +261,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         courseName: course?.name,
         firestoreSeenHashes: student.seenQuizHashes,
         firestoreSeenSnippets: student.seenQuizSnippets,
+        customQuestions: data.customQuestions || [],
+        seenQuestionIds: student.seenQuestionIds || [],
       });
 
       const langLabel = result.language === 'bn' ? 'বাংলা' : 'English';
       onRecordSeenQuestions?.(student.id, {
         hashes: result.newHashes,
         snippets: result.newSnippets,
+        seenQuestionIds: result.newSeenQuestionIds,
+        customPoolReset: result.customPoolReset,
       });
       setAnswers({});
       setLastResult(null);
@@ -249,6 +286,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         source: result.source,
         newHashes: result.newHashes,
         newSnippets: result.newSnippets,
+        newSeenQuestionIds: result.newSeenQuestionIds,
+        customPoolReset: result.customPoolReset,
       });
       setActiveView('exam');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -257,7 +296,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         result.source === 'ai'
           ? `15 Fresh AI Questions Ready (${langLabel})`
           : `15 Randomized Questions Ready (${langLabel})`,
-        'Covers Basic Computer, Computer Hardware, MS Office, GK & Googly / Logic.'
+        result.customCount > 0
+          ? `Includes ${result.customCount} fresh institute bank question${result.customCount === 1 ? '' : 's'} + live questions.`
+          : 'Covers Basic Computer, Computer Hardware, MS Office, GK & Googly / Logic.'
       );
     } catch {
       onNotify('error', 'Unable to Start Quiz', 'Please check your connection and try again.');
@@ -317,6 +358,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     onSubmitExam(student.id, submission, examInProgress.isMandatory, {
       hashes: examInProgress.newHashes,
       snippets: examInProgress.newSnippets,
+      seenQuestionIds: examInProgress.newSeenQuestionIds,
+      customPoolReset: examInProgress.customPoolReset,
     });
 
     const categoryBreakdown = QUIZ_TOPICS.filter((c) => catMap.has(c)).map((category) => {
@@ -936,7 +979,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       <p className="font-semibold text-sm sm:text-base text-[#0F172A] mt-1">
                         {course ? `${course.name} (${course.code})` : '—'}
                       </p>
-                      {course && course.syllabus && course.syllabus.length > 0 && (
+                      {course && syllabusModules.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setSyllabusOpen((prev) => !prev)}
@@ -944,6 +987,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                           className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A8A] hover:text-[#0F172A] transition-colors"
                         >
                           <span>View Course Syllabus / কী কী শিখবে</span>
+                          {syllabusProgress.completed > 0 && (
+                            <span className="font-mono-num text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                              {syllabusProgress.completed}/{syllabusProgress.total}
+                            </span>
+                          )}
                           <ChevronDown
                             className={`w-3.5 h-3.5 transition-transform duration-200 ${
                               syllabusOpen ? 'rotate-180' : ''
@@ -993,36 +1041,164 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   </div>
 
                   {/* Expandable Course Syllabus Accordion Panel */}
-                  {syllabusOpen && course && course.syllabus && course.syllabus.length > 0 && (
-                    <div className="mt-4 bg-blue-50/50 border border-blue-200 rounded-xl p-4 sm:p-5 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <BookOpen className="w-4 h-4 text-[#1E3A8A]" />
+                  {syllabusOpen && course && syllabusModules.length > 0 && (
+                    <div className="mt-4 bg-blue-50/50 border border-blue-200 rounded-xl p-4 sm:p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <BookOpen className="w-4 h-4 text-[#1E3A8A] shrink-0" />
                           <h3 className="font-display font-bold text-sm sm:text-base text-[#0F172A]">
                             {course.name} — Syllabus / কী কী শিখবে
                           </h3>
                         </div>
-                        <span className="font-mono-num text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white text-[#1E3A8A] border border-blue-200">
-                          {course.duration} · {course.syllabus.length} Modules
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="inline-flex items-center p-0.5 bg-white border border-blue-200 rounded-lg text-[11px] font-bold">
+                            {(
+                              [
+                                { id: 'both', label: 'EN + বাংলা' },
+                                { id: 'en', label: 'English' },
+                                { id: 'bn', label: 'বাংলা' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setSyllabusLang(opt.id)}
+                                className={`px-2 py-1 rounded-md transition-colors ${
+                                  syllabusLang === opt.id
+                                    ? 'bg-[#1E3A8A] text-white'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          <span className="font-mono-num text-[11px] font-bold px-2.5 py-1 rounded-full bg-white text-[#1E3A8A] border border-blue-200">
+                            {course.duration} · {syllabusModules.length} Modules
+                          </span>
+                        </div>
                       </div>
-                      {course.description && (
-                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                          {course.description}
+
+                      {/* Completion Progress Bar */}
+                      <div className="bg-white border border-blue-100 rounded-xl p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-[#0F172A]">
+                            Chapter Completion Progress / অধ্যায়ের অগ্রগতি
+                          </span>
+                          <span className="font-mono-num font-bold text-emerald-700">
+                            {syllabusProgress.completed} / {syllabusProgress.total} Completed ({syllabusProgress.percentage}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                            style={{ width: `${syllabusProgress.percentage}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Tick the checkbox beside any module once you complete it — synced with the Admin Panel automatically.
                         </p>
-                      )}
-                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                        {course.syllabus.map((topic, idx) => (
-                          <li
-                            key={`${course.id}-syl-${idx}`}
-                            className="flex items-start gap-2.5 bg-white border border-blue-100 rounded-lg px-3 py-2.5 text-xs sm:text-sm text-slate-800"
-                          >
-                            <span className="font-mono-num text-[11px] font-bold w-5 h-5 rounded-md bg-[#1E3A8A] text-white flex items-center justify-center shrink-0 mt-0.5">
-                              {idx + 1}
-                            </span>
-                            <span className="leading-snug">{topic}</span>
-                          </li>
-                        ))}
+                      </div>
+
+                      {/* Interactive Bilingual Syllabus Checklist */}
+                      <ul className="space-y-2.5">
+                        {syllabusModules.map((mod, idx) => {
+                          const isChecked = Boolean(
+                            student.completedSyllabusModules?.includes(mod.id)
+                          );
+                          return (
+                            <li
+                              key={mod.id}
+                              className={`rounded-xl border transition-colors ${
+                                isChecked
+                                  ? 'bg-emerald-50/75 border-emerald-300'
+                                  : 'bg-white border-blue-100 hover:border-blue-200'
+                              }`}
+                            >
+                              <label className="flex items-start gap-3 p-3 sm:p-3.5 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => onToggleSyllabusModule?.(student.id, mod.id)}
+                                  className="sr-only"
+                                />
+                                <span
+                                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
+                                    isChecked
+                                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                                      : 'bg-white border-slate-300 text-transparent hover:border-[#1E3A8A]'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                </span>
+
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded bg-[#1E3A8A]/10 text-[#1E3A8A]">
+                                      {String(idx + 1).padStart(2, '0')}
+                                    </span>
+                                    <span
+                                      className={`font-display font-bold text-xs sm:text-sm ${
+                                        isChecked ? 'text-emerald-950' : 'text-[#0F172A]'
+                                      }`}
+                                    >
+                                      {syllabusLang === 'bn' && mod.titleBn
+                                        ? mod.titleBn
+                                        : syllabusLang === 'en'
+                                          ? mod.titleEn
+                                          : mod.titleBn
+                                            ? `${mod.titleEn} / ${mod.titleBn}`
+                                            : mod.titleEn}
+                                    </span>
+                                    {isChecked && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                        Completed ✓
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {(mod.detailEn || mod.detailBn) && (
+                                    <div className="text-xs leading-relaxed text-slate-600 space-y-0.5 pl-0.5">
+                                      {(syllabusLang === 'both' || syllabusLang === 'en') &&
+                                        mod.detailEn && <p>{mod.detailEn}</p>}
+                                      {(syllabusLang === 'both' || syllabusLang === 'bn') &&
+                                        mod.detailBn && (
+                                          <p className="text-slate-700">{mod.detailBn}</p>
+                                        )}
+                                    </div>
+                                  )}
+
+                                  {mod.subItems && mod.subItems.length > 0 && (
+                                    <div className="grid grid-cols-1 gap-2 pt-1.5 pl-1">
+                                      {mod.subItems.map((sub) => (
+                                        <div
+                                          key={sub.label}
+                                          className={`rounded-lg px-3 py-2 border text-xs ${
+                                            isChecked
+                                              ? 'bg-white/80 border-emerald-200'
+                                              : 'bg-slate-50/90 border-slate-200'
+                                          }`}
+                                        >
+                                          <p className="font-bold text-[#1E3A8A]">{sub.label}</p>
+                                          {(syllabusLang === 'both' || syllabusLang === 'en') && (
+                                            <p className="text-slate-600 mt-0.5 leading-relaxed">
+                                              {sub.en}
+                                            </p>
+                                          )}
+                                          {(syllabusLang === 'both' || syllabusLang === 'bn') && (
+                                            <p className="text-slate-700 mt-0.5 leading-relaxed">
+                                              {sub.bn}
+                                            </p>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </label>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   )}

@@ -5,6 +5,7 @@ import {
   CertificateConfig,
   Course,
   CourseStatus,
+  CustomQuestion,
   ExamQuestion,
   ExamSubmission,
   ProfitLossIncomeEntry,
@@ -31,12 +32,14 @@ import {
 } from './utils/helpers';
 import {
   deleteCourseFromCloud,
+  deleteCustomQuestionFromCloud,
   deleteIncomeFromCloud,
   deleteQuestionFromCloud,
   deleteSpendFromCloud,
   deleteStudentFromCloud,
   pushFullDataToCloud,
   saveCourseToCloud,
+  saveCustomQuestionsBatchToCloud,
   saveIncomeToCloud,
   saveMultipleStudentsToCloud,
   saveQuestionToCloud,
@@ -63,6 +66,7 @@ export default function App() {
   const [data, setData] = useState<AppData>(() => loadAppData());
   const dataRef = useRef<AppData>(data);
   const allowEmptySaveRef = useRef(false);
+  const allowEmptyCustomRef = useRef(false);
   const hasMutatedRef = useRef(false);
   const [session, setSession] = useState<AuthSession>({ role: 'guest' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -110,6 +114,22 @@ export default function App() {
           hasMutatedRef.current = true;
         }
         setData((prev) => ({ ...prev, questions: cloudQuestions }));
+      },
+      onCustomQuestions: (cloudCustomQuestions) => {
+        if (
+          cloudCustomQuestions.length === 0 &&
+          (dataRef.current.customQuestions || []).length > 0 &&
+          !allowEmptyCustomRef.current
+        ) {
+          return;
+        }
+        if (allowEmptyCustomRef.current) {
+          allowEmptyCustomRef.current = false;
+        }
+        if (cloudCustomQuestions.length > 0) {
+          hasMutatedRef.current = true;
+        }
+        setData((prev) => ({ ...prev, customQuestions: cloudCustomQuestions }));
       },
       onIncomeEntries: (cloudIncome) => {
         if (cloudIncome.length === 0 && dataRef.current.incomeEntries.length > 0) return;
@@ -229,7 +249,12 @@ export default function App() {
     studentId: string,
     submission: ExamSubmission,
     unlockMandatory: boolean,
-    seenMeta?: { hashes: string[]; snippets: string[] }
+    seenMeta?: {
+      hashes: string[];
+      snippets: string[];
+      seenQuestionIds?: string[];
+      customPoolReset?: boolean;
+    }
   ) => {
     const currentData = dataRef.current;
     const existing = currentData.students.find((s) => s.id === studentId);
@@ -237,11 +262,18 @@ export default function App() {
     hasMutatedRef.current = true;
 
     const mergedHashes = seenMeta?.hashes?.length
-      ? Array.from(new Set([...seenMeta.hashes, ...(existing.seenQuizHashes || [])])).slice(0, 350)
+      ? Array.from(new Set([...seenMeta.hashes, ...(existing.seenQuizHashes || [])])).slice(0, 400)
       : existing.seenQuizHashes;
     const mergedSnippets = seenMeta?.snippets?.length
-      ? Array.from(new Set([...seenMeta.snippets, ...(existing.seenQuizSnippets || [])])).slice(0, 50)
+      ? Array.from(new Set([...seenMeta.snippets, ...(existing.seenQuizSnippets || [])])).slice(0, 60)
       : existing.seenQuizSnippets;
+    const mergedSeenIds = seenMeta?.seenQuestionIds?.length
+      ? seenMeta.customPoolReset
+        ? Array.from(new Set(seenMeta.seenQuestionIds)).slice(0, 500)
+        : Array.from(
+            new Set([...seenMeta.seenQuestionIds, ...(existing.seenQuestionIds || [])])
+          ).slice(0, 500)
+      : existing.seenQuestionIds;
 
     const updatedStudent: Student = {
       ...existing,
@@ -254,6 +286,7 @@ export default function App() {
         : existing.mandatoryExamClearedGlobalAt,
       ...(mergedHashes ? { seenQuizHashes: mergedHashes } : {}),
       ...(mergedSnippets ? { seenQuizSnippets: mergedSnippets } : {}),
+      ...(mergedSeenIds ? { seenQuestionIds: mergedSeenIds } : {}),
       notifications: [
         {
           id: `not-${Date.now()}`,
@@ -297,9 +330,20 @@ export default function App() {
 
   const handleRecordSeenQuestions = (
     studentId: string,
-    seenMeta: { hashes: string[]; snippets: string[] }
+    seenMeta: {
+      hashes: string[];
+      snippets: string[];
+      seenQuestionIds?: string[];
+      customPoolReset?: boolean;
+    }
   ) => {
-    if (!seenMeta.hashes.length && !seenMeta.snippets.length) return;
+    if (
+      !seenMeta.hashes.length &&
+      !seenMeta.snippets.length &&
+      !(seenMeta.seenQuestionIds && seenMeta.seenQuestionIds.length)
+    ) {
+      return;
+    }
     const currentData = dataRef.current;
     const existing = currentData.students.find((s) => s.id === studentId);
     if (!existing) return;
@@ -310,10 +354,42 @@ export default function App() {
     const mergedSnippets = Array.from(
       new Set([...seenMeta.snippets, ...(existing.seenQuizSnippets || [])])
     ).slice(0, 60);
+    const mergedSeenIds = seenMeta.seenQuestionIds?.length
+      ? seenMeta.customPoolReset
+        ? Array.from(new Set(seenMeta.seenQuestionIds)).slice(0, 500)
+        : Array.from(
+            new Set([...seenMeta.seenQuestionIds, ...(existing.seenQuestionIds || [])])
+          ).slice(0, 500)
+      : existing.seenQuestionIds;
+
     const updatedStudent: Student = {
       ...existing,
       seenQuizHashes: mergedHashes,
       seenQuizSnippets: mergedSnippets,
+      ...(mergedSeenIds ? { seenQuestionIds: mergedSeenIds } : {}),
+    };
+    setData((prev) => ({
+      ...prev,
+      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    }));
+    fireCloud(saveStudentToCloud(updatedStudent));
+  };
+
+  const handleToggleSyllabusModule = (studentId: string, moduleId: string) => {
+    const currentData = dataRef.current;
+    const existing = currentData.students.find((s) => s.id === studentId);
+    if (!existing) return;
+    hasMutatedRef.current = true;
+    const prevList = Array.isArray(existing.completedSyllabusModules)
+      ? existing.completedSyllabusModules
+      : [];
+    const exists = prevList.includes(moduleId);
+    const nextList = exists
+      ? prevList.filter((id) => id !== moduleId)
+      : Array.from(new Set([...prevList, moduleId]));
+    const updatedStudent: Student = {
+      ...existing,
+      completedSyllabusModules: nextList,
     };
     setData((prev) => ({
       ...prev,
@@ -393,6 +469,10 @@ export default function App() {
           getShortGradeFromPoints(existing.examPoints),
         certificateIssuedYear:
           payload.certificateIssuedYear || existing.certificateIssuedYear || currentYear,
+        completedSyllabusModules:
+          payload.completedSyllabusModules !== undefined
+            ? Array.from(new Set(payload.completedSyllabusModules))
+            : existing.completedSyllabusModules,
       };
       const summary = calculateStudentPaymentSummary(updated);
       updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
@@ -467,6 +547,10 @@ export default function App() {
       certificateDuration: payload.certificateDuration || course?.duration.toLowerCase(),
       certificateGrade: payload.certificateGrade || 'A+',
       certificateIssuedYear: payload.certificateIssuedYear || currentYear,
+      completedSyllabusModules:
+        payload.completedSyllabusModules !== undefined
+          ? Array.from(new Set(payload.completedSyllabusModules))
+          : undefined,
       notifications: [],
     };
     const summary = calculateStudentPaymentSummary(newStudent);
@@ -708,6 +792,43 @@ export default function App() {
     fireCloud(deleteQuestionFromCloud(questionId));
 
     addToast('info', 'Question Removed', 'Deleted from MCQ bank.');
+  };
+
+  const handleSaveCustomQuestions = (items: CustomQuestion[]) => {
+    if (items.length === 0) return;
+    hasMutatedRef.current = true;
+    setData((prev) => {
+      const existingById = new Map((prev.customQuestions || []).map((q) => [q.id, q]));
+      items.forEach((item) => existingById.set(item.id, item));
+      const merged = Array.from(existingById.values()).sort((a, b) =>
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+      );
+      return { ...prev, customQuestions: merged };
+    });
+    fireCloud(saveCustomQuestionsBatchToCloud(items));
+
+    addToast(
+      'success',
+      `Saved ${items.length} Custom MCQ${items.length === 1 ? '' : 's'}`,
+      'Permanently stored in Firebase Firestore and ready for student exams.'
+    );
+  };
+
+  const handleDeleteCustomQuestion = (questionId: string) => {
+    hasMutatedRef.current = true;
+    const remaining = (dataRef.current.customQuestions || []).filter(
+      (q) => q.id !== questionId
+    );
+    if (remaining.length === 0) {
+      allowEmptyCustomRef.current = true;
+    }
+    setData((prev) => ({
+      ...prev,
+      customQuestions: (prev.customQuestions || []).filter((q) => q.id !== questionId),
+    }));
+    fireCloud(deleteCustomQuestionFromCloud(questionId));
+
+    addToast('info', 'Custom Question Deleted', 'Removed from cloud question bank.');
   };
 
   const handleToggleGlobalMandatoryLock = (enabled: boolean, label: string) => {
@@ -997,6 +1118,8 @@ export default function App() {
           onDeleteCourse={handleDeleteCourse}
           onAddQuestion={handleAddQuestion}
           onDeleteQuestion={handleDeleteQuestion}
+          onSaveCustomQuestions={handleSaveCustomQuestions}
+          onDeleteCustomQuestion={handleDeleteCustomQuestion}
           onTriggerMandatoryExamForCourse={handleTriggerMandatoryExamForCourse}
           onToggleGlobalMandatoryLock={handleToggleGlobalMandatoryLock}
           onToggleStudentMandatoryLock={handleToggleStudentMandatoryLock}
@@ -1018,6 +1141,7 @@ export default function App() {
           onSubmitExam={handleSubmitExam}
           onRecordSeenQuestions={handleRecordSeenQuestions}
           onRecordAwardDownload={handleRecordAwardDownload}
+          onToggleSyllabusModule={handleToggleSyllabusModule}
           onNotify={addToast}
         />
       ) : (
