@@ -18,6 +18,7 @@ import {
   clearDeletedStudentIds,
   generateNextCertificateNo,
   generateRollId,
+  getMonthKey,
   getShortGradeFromPoints,
   getTodayISO,
   loadAppData,
@@ -294,6 +295,33 @@ export default function App() {
     fireCloud(saveStudentToCloud(updatedStudent));
   };
 
+  const handleRecordSeenQuestions = (
+    studentId: string,
+    seenMeta: { hashes: string[]; snippets: string[] }
+  ) => {
+    if (!seenMeta.hashes.length && !seenMeta.snippets.length) return;
+    const currentData = dataRef.current;
+    const existing = currentData.students.find((s) => s.id === studentId);
+    if (!existing) return;
+    hasMutatedRef.current = true;
+    const mergedHashes = Array.from(
+      new Set([...seenMeta.hashes, ...(existing.seenQuizHashes || [])])
+    ).slice(0, 400);
+    const mergedSnippets = Array.from(
+      new Set([...seenMeta.snippets, ...(existing.seenQuizSnippets || [])])
+    ).slice(0, 60);
+    const updatedStudent: Student = {
+      ...existing,
+      seenQuizHashes: mergedHashes,
+      seenQuizSnippets: mergedSnippets,
+    };
+    setData((prev) => ({
+      ...prev,
+      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    }));
+    fireCloud(saveStudentToCloud(updatedStudent));
+  };
+
   // --- ADMIN STUDENT ACTIONS ---
   const handleSaveStudent = (payload: StudentFormPayload) => {
     hasMutatedRef.current = true;
@@ -341,6 +369,12 @@ export default function App() {
           payload.studentType === 'Regular' ? payload.syncOnlyCurrentMonthToPnL !== false : true,
         feeHistory: payload.studentType === 'Course' ? payload.feeHistory : [],
         courseStatus: payload.courseStatus,
+        inactiveFromMonth:
+          payload.courseStatus === 'Inactive'
+            ? existing.courseStatus === 'Inactive' && existing.inactiveFromMonth
+              ? existing.inactiveFromMonth
+              : getMonthKey(new Date())
+            : undefined,
         completionDate:
           payload.courseStatus === 'Completed'
             ? existing.completionDate || today
@@ -417,6 +451,8 @@ export default function App() {
         payload.studentType === 'Regular' ? payload.syncOnlyCurrentMonthToPnL !== false : true,
       approvalStatus: 'Approved',
       courseStatus: payload.courseStatus,
+      inactiveFromMonth:
+        payload.courseStatus === 'Inactive' ? getMonthKey(new Date()) : undefined,
       completionDate: payload.courseStatus === 'Completed' ? today : undefined,
       scheduledDays: ['Mon', 'Wed', 'Fri'],
       attendance: [],
@@ -472,6 +508,12 @@ export default function App() {
     const updatedStudent: Student = {
       ...target,
       courseStatus: status,
+      inactiveFromMonth:
+        status === 'Inactive'
+          ? target.courseStatus === 'Inactive' && target.inactiveFromMonth
+            ? target.inactiveFromMonth
+            : getMonthKey(new Date())
+          : undefined,
       completionDate: status === 'Completed' ? target.completionDate || today : undefined,
       mandatoryExamDue: status === 'Active' ? target.mandatoryExamDue : false,
       certificateNo: nextCertNo,
@@ -974,6 +1016,7 @@ export default function App() {
             addToast('info', 'Signed Out', 'Returned to JIT STUDENTS PORTAL login.');
           }}
           onSubmitExam={handleSubmitExam}
+          onRecordSeenQuestions={handleRecordSeenQuestions}
           onRecordAwardDownload={handleRecordAwardDownload}
           onNotify={addToast}
         />

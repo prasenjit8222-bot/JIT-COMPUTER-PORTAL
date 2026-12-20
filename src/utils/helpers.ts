@@ -82,6 +82,10 @@ export function normalizeStudent(raw: Student): Student {
     paidUpToMonth,
     syncOnlyCurrentMonthToPnL,
     courseStatus,
+    inactiveFromMonth:
+      typeof raw.inactiveFromMonth === 'string' && /^\d{4}-\d{2}$/.test(raw.inactiveFromMonth)
+        ? raw.inactiveFromMonth
+        : undefined,
     scheduledDays: Array.isArray(raw.scheduledDays) ? raw.scheduledDays : [],
     attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
     feeHistory,
@@ -584,6 +588,39 @@ export function isRegularStudentPaidForMonth(student: Student, monthKey: string)
   return false;
 }
 
+/**
+ * Checks whether an Approved student is considered Active in a specific month `M` (YYYY-MM).
+ * - Before joining month: false.
+ * - Active: true from joining month onward.
+ * - Inactive: if `inactiveFromMonth` is set, true strictly for months BEFORE `inactiveFromMonth`
+ *   (preserving historical paid status & P&L income) and false from `inactiveFromMonth` onward.
+ *   Legacy Inactive records without `inactiveFromMonth` return false.
+ * - Completed: false for active monthly billing (Course feeHistory remains tracked separately).
+ */
+export function isStudentActiveInMonth(student: Student, monthKey: string): boolean {
+  if (student.approvalStatus !== 'Approved') return false;
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) return false;
+
+  const admissionKey = getAdmissionMonthKey(student.admissionDate);
+  if (monthKey < admissionKey) return false;
+
+  if (student.courseStatus === 'Inactive') {
+    if (
+      typeof student.inactiveFromMonth === 'string' &&
+      /^\d{4}-\d{2}$/.test(student.inactiveFromMonth)
+    ) {
+      return monthKey < student.inactiveFromMonth;
+    }
+    return false;
+  }
+
+  if (student.courseStatus === 'Completed') {
+    return false;
+  }
+
+  return true;
+}
+
 export interface MonthlyLedgerResult {
   monthKey: string;
   incomeEntries: ProfitLossIncomeEntry[];
@@ -616,7 +653,7 @@ export function calculateMonthlyLedger(data: AppData, monthKey: string): Monthly
       if (student.approvalStatus !== 'Approved') return;
 
       if (student.studentType === 'Regular') {
-        if (student.courseStatus !== 'Active') return;
+        if (!isStudentActiveInMonth(student, monthKey)) return;
         const monthlyFee = Math.max(0, Number(student.monthlyFee) || 0);
         if (monthlyFee <= 0) return;
         if (!isRegularStudentPaidForMonth(student, monthKey)) return;
@@ -735,9 +772,20 @@ export function calculateStudentPaymentSummary(student: Student): StudentPayment
   const paidMonthKeys = allMonths.filter((m) => isMonthPaid(m.key)).map((m) => m.key);
   const paidMonthLabels = paidMonthKeys.map(formatMonthKey);
 
-  // Due months are unpaid months from Date of Joining (or tracked list) up to and including the current month
+  // Due months are unpaid months from Date of Joining (or tracked list) up to and including the current month,
+  // excluding months from inactiveFromMonth onward if the student is Inactive.
   const dueMonthKeys = allMonths
-    .filter((m) => m.key <= currentKey && !isMonthPaid(m.key))
+    .filter(
+      (m) =>
+        m.key <= currentKey &&
+        !isMonthPaid(m.key) &&
+        !(
+          student.courseStatus === 'Inactive' &&
+          student.inactiveFromMonth &&
+          /^\d{4}-\d{2}$/.test(student.inactiveFromMonth) &&
+          m.key >= student.inactiveFromMonth
+        )
+    )
     .map((m) => m.key);
   const dueMonthLabels = dueMonthKeys.map(formatMonthKey);
 
@@ -960,10 +1008,11 @@ export function syncStudentIncomeEntries(
   if (student.studentType === 'Regular') {
     const monthlyAmount = Math.max(0, Number(student.monthlyFee) || 0);
 
-    // Strict month-by-month sync ONLY for Active Regular students:
+    // Strict month-by-month sync for Regular students:
+    //  - Includes active months (and historical months BEFORE inactiveFromMonth for Inactive students)
     //  - NEVER uses today's date / currentMonthKey
     //  - NEVER pushes admissionFeePaid ("Adv Paid") into any unpaid/due month
-    if (student.courseStatus === 'Active' && monthlyAmount > 0) {
+    if (monthlyAmount > 0) {
       const admissionKey = getAdmissionMonthKey(student.admissionDate);
       const monthsToSync = new Set<string>();
 
@@ -983,7 +1032,9 @@ export function syncStudentIncomeEntries(
         getMonthsBetween(admissionKey, paidUpToMonth).forEach((mKey) => monthsToSync.add(mKey));
       }
 
-      const uniquePaidMonths = Array.from(monthsToSync).sort();
+      const uniquePaidMonths = Array.from(monthsToSync)
+        .filter((mKey) => isStudentActiveInMonth(student, mKey))
+        .sort();
       uniquePaidMonths.forEach((mKey) => {
         const sourceKey = `stu:${student.id}:month:${mKey}`;
         const rawDate = student.paidMonthDates?.[mKey] || `${mKey}-01`;

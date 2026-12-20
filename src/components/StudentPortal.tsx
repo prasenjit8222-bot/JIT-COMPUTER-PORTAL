@@ -82,6 +82,10 @@ interface StudentPortalProps {
     seenMeta?: { hashes: string[]; snippets: string[] }
   ) => void;
   onRecordAwardDownload: (studentId: string, awardKey: string) => void;
+  onRecordSeenQuestions?: (
+    studentId: string,
+    seenMeta: { hashes: string[]; snippets: string[] }
+  ) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', title: string, description?: string) => void;
 }
 
@@ -93,6 +97,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   onLogout,
   onSubmitExam,
   onRecordAwardDownload,
+  onRecordSeenQuestions,
   onNotify,
 }) => {
   const [activeView, setActiveView] = useState<ActiveView>('overview');
@@ -226,6 +231,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       });
 
       const langLabel = result.language === 'bn' ? 'বাংলা' : 'English';
+      onRecordSeenQuestions?.(student.id, {
+        hashes: result.newHashes,
+        snippets: result.newSnippets,
+      });
       setAnswers({});
       setLastResult(null);
       setExamInProgress({

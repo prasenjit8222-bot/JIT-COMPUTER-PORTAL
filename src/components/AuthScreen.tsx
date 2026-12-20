@@ -738,7 +738,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             </div>
             <p className="text-xs text-slate-500">
-              Ranked by Exam Points, Average % &amp; Up-to-Date Fee Regularity
+              Top Performers at Jharna Institute of Technology (JIT)
             </p>
           </div>
 
@@ -759,7 +759,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               {hallOfFame.studentOfTheYear.length === 0 ? (
                 <p className="text-xs sm:text-sm text-slate-500 py-4 text-center">
-                  Rankings update automatically as students complete MCQ exams and keep fees current.
+                  Rankings update automatically as students complete MCQ exams.
                 </p>
               ) : (
                 <div className="space-y-3">
@@ -786,7 +786,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           </p>
                           <p className="text-xs text-slate-500 truncate">
                             {entry.courseCode}
-                            {entry.isPaymentRegular ? ' · Fees Up to Date ✓' : ''}
                           </p>
                         </div>
                       </div>
@@ -794,14 +793,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         <p className="font-mono-num text-xs sm:text-sm font-bold text-[#1E3A8A]">
                           {entry.points} Pts · {entry.averagePercentage}%
                         </p>
-                        <span
-                          className={`inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            entry.isPaymentRegular
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          {entry.isPaymentRegular ? '0 Due ✓' : `${entry.examCount} Exams`}
+                        <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-slate-100 text-slate-600 border-slate-200">
+                          {entry.examCount} {entry.examCount === 1 ? 'Exam' : 'Exams'}
                         </span>
                       </div>
                     </div>
@@ -826,7 +819,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               {hallOfFame.studentOfTheMonth.length === 0 ? (
                 <p className="text-xs sm:text-sm text-slate-500 py-4 text-center">
-                  Active students qualify automatically through monthly exams and timely fee payments.
+                  Active students qualify automatically through monthly exams.
                 </p>
               ) : (
                 <div className="space-y-3">
@@ -853,26 +846,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           </p>
                           <p className="text-xs text-slate-500 truncate">
                             {entry.courseCode}
-                            {entry.isPaymentRegular ? ' · Fees Paid ✓' : ' · Fee Pending'}
                           </p>
                         </div>
                       </div>
                       <div className="text-right shrink-0">
                         <p className="font-mono-num text-xs sm:text-sm font-bold text-[#1E3A8A]">
-                          {entry.examCount > 0
-                            ? `${entry.points} Pts · ${entry.averagePercentage}%`
-                            : entry.isPaymentRegular
-                            ? 'Regular Payer'
-                            : 'Active'}
+                          {entry.points} Pts · {entry.averagePercentage}%
                         </p>
-                        <span
-                          className={`inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            entry.isPaymentRegular
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}
-                        >
-                          {entry.isPaymentRegular ? '0 Due ✓' : 'Payment Due'}
+                        <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-blue-50 text-[#1E3A8A] border-blue-200">
+                          {entry.examCount} {entry.examCount === 1 ? 'Exam' : 'Exams'}
                         </span>
                       </div>
                     </div>

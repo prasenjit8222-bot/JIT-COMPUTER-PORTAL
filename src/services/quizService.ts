@@ -42,11 +42,11 @@ export function saveLocalSeen(
     const current = readLocalSeen(studentId);
     const nextHashes = Array.from(new Set([...hashes, ...current.hashes])).slice(
       0,
-      300
+      400
     );
     const nextSnippets = Array.from(
       new Set([...snippets, ...current.snippets])
-    ).slice(0, 40);
+    ).slice(0, 60);
     localStorage.setItem(
       getLocalSeenKey(studentId),
       JSON.stringify({ hashes: nextHashes, snippets: nextSnippets })
@@ -54,6 +54,43 @@ export function saveLocalSeen(
   } catch {
     // ignore storage errors
   }
+}
+
+const STOP_WORDS = new Set([
+  'which', 'what', 'when', 'where', 'who', 'whom', 'whose', 'why', 'how',
+  'the', 'is', 'are', 'was', 'were', 'in', 'on', 'at', 'of', 'to', 'for',
+  'a', 'an', 'and', 'or', 'by', 'from', 'with', 'used', 'following', 'below',
+  'into', 'that', 'this', 'does', 'can', 'will', 'not', 'its', 'has', 'have',
+  'কোন', 'কোনটি', 'কী', 'কি', 'কেন', 'কোথায়', 'কবে', 'কে', 'এবং', 'বা',
+  'এর', 'থেকে', 'জন্য', 'হয়', 'করা', 'একটি', 'নিচের',
+]);
+
+function extractTokens(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+  return new Set(words);
+}
+
+function isTooSimilar(candidate: string, existingSnippets: string[]): boolean {
+  const candTokens = extractTokens(candidate);
+  if (candTokens.size < 3) return false;
+  for (const prev of existingSnippets) {
+    const prevTokens = extractTokens(prev);
+    if (prevTokens.size < 3) continue;
+    let overlap = 0;
+    candTokens.forEach((t) => {
+      if (prevTokens.has(t)) overlap += 1;
+    });
+    const minLen = Math.min(candTokens.size, prevTokens.size);
+    if (minLen >= 3 && overlap / minLen >= 0.7) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -100,10 +137,10 @@ export async function generateDynamic15Quiz(params: {
   const localSeen = readLocalSeen(studentId);
   const mergedHashes = Array.from(
     new Set([...firestoreSeenHashes, ...localSeen.hashes])
-  ).slice(0, 350);
+  ).slice(0, 400);
   const mergedSnippets = Array.from(
     new Set([...firestoreSeenSnippets, ...localSeen.snippets])
-  ).slice(0, 50);
+  ).slice(0, 60);
   const seenHashSet = new Set<string>(mergedHashes);
   const randomSeed = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   const defaultExpPrefix =
@@ -134,6 +171,7 @@ export async function generateDynamic15Quiz(params: {
       };
       if (Array.isArray(payload.questions) && payload.questions.length > 0) {
         const batchSeen = new Set<string>(seenHashSet);
+        const batchSnippets = [...mergedSnippets];
         const deduped: ExamQuestion[] = [];
 
         payload.questions.forEach((raw) => {
@@ -142,8 +180,9 @@ export async function generateDynamic15Quiz(params: {
             return;
           }
           const h = hashQuestionText(raw.question);
-          if (batchSeen.has(h)) return;
+          if (batchSeen.has(h) || isTooSimilar(raw.question, batchSnippets)) return;
           batchSeen.add(h);
+          batchSnippets.push(raw.question.slice(0, 110));
           const safeIndex =
             Number.isInteger(raw.correctIndex) &&
             raw.correctIndex >= 0 &&

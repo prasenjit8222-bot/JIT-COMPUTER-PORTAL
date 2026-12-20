@@ -38,7 +38,7 @@ service cloud.firestore {
           'studentType', 'admissionFee', 'totalCourseFee', 'admissionFeePaid',
           'admissionFeePaidDate', 'monthlyFee', 'paidMonths', 'trackedMonths',
           'paidMonthDates', 'paidUpToMonth', 'syncOnlyCurrentMonthToPnL',
-          'approvalStatus', 'courseStatus', 'completionDate', 'scheduledDays',
+          'approvalStatus', 'courseStatus', 'inactiveFromMonth', 'completionDate', 'scheduledDays',
           'attendance', 'feeStatus', 'autoReminderEnabled', 'feeHistory',
           'lastReminderSentAt', 'examPoints', 'examHistory', 'mandatoryExamDue',
           'mandatoryExamLabel', 'lastQuarterlyExamDate', 'mandatoryExamClearedGlobalAt',
@@ -66,6 +66,7 @@ service cloud.firestore {
         (!( 'paidMonthDates' in data ) || data.paidMonthDates is map) &&
         isOptString(data, 'paidUpToMonth', 10) &&
         isOptBool(data, 'syncOnlyCurrentMonthToPnL') &&
+        isOptString(data, 'inactiveFromMonth', 10) &&
         isOptString(data, 'completionDate', 20) &&
         isOptList(data, 'scheduledDays', 7) &&
         isOptList(data, 'attendance', 400) &&

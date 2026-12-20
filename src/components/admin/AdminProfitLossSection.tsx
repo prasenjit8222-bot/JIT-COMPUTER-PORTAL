@@ -44,6 +44,7 @@ import {
   getMonthsBetween,
   getTodayISO,
   isRegularStudentPaidForMonth,
+  isStudentActiveInMonth,
 } from '../../utils/helpers';
 
 interface AdminProfitLossSectionProps {
@@ -252,7 +253,12 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
           statusLabel: 'Completed',
         };
         completed.push(row);
-      } else if (st.courseStatus === 'Inactive') {
+      } else if (
+        st.courseStatus === 'Inactive' &&
+        (viewMode === 'monthly'
+          ? !isStudentActiveInMonth(st, selectedMonthKey)
+          : !st.inactiveFromMonth || st.inactiveFromMonth <= periodStartKey)
+      ) {
         const feeAmount =
           st.studentType === 'Course'
             ? calculateCourseFeeSummary(st).totalCourseFee
@@ -261,7 +267,11 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
           student: st,
           bucket: 'inactive',
           feeAmount,
-          feeHint: st.studentType === 'Regular' ? 'per month' : 'course fee',
+          feeHint: st.inactiveFromMonth
+            ? `Inactive from ${formatMonthKey(st.inactiveFromMonth)}`
+            : st.studentType === 'Regular'
+              ? 'per month'
+              : 'course fee',
           statusLabel: 'Inactive',
         };
         inactive.push(row);
@@ -328,9 +338,11 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
           if (isPaid) paid.push(row);
           else due.push(row);
         } else {
-          // Yearly View: evaluate ALL 12 eligible months in selectedYear (Jan..Dec) — never capped by today's date
+          // Yearly View: evaluate eligible months in selectedYear (Jan..Dec), stopping before inactiveFromMonth
           const effectiveStart = admKey > periodStartKey ? admKey : periodStartKey;
-          const yearMonths = getMonthsBetween(effectiveStart, periodEndKey);
+          const yearMonths = getMonthsBetween(effectiveStart, periodEndKey).filter((mKey) =>
+            isStudentActiveInMonth(st, mKey)
+          );
           const paidMonthsInYear = yearMonths.filter((mKey) =>
             isRegularStudentPaidForMonth(st, mKey)
           );

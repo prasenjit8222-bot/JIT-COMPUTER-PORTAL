@@ -106,6 +106,7 @@ export interface Student {
   syncOnlyCurrentMonthToPnL?: boolean; // Defaults to true — avoids flooding P&L with old historical months
   approvalStatus: ApprovalStatus;
   courseStatus: CourseStatus; // Active | Inactive | Completed
+  inactiveFromMonth?: string; // YYYY-MM cutoff month when Admin explicitly marked student Inactive
   completionDate?: string; // YYYY-MM-DD
   scheduledDays: DayOfWeek[];
   attendance: AttendanceRecord[];

@@ -32,6 +32,8 @@ import {
   getMonthSequence,
   getShortGradeFromPoints,
   getTodayISO,
+  isRegularStudentPaidForMonth,
+  isStudentActiveInMonth,
   parseJsonBackup,
 } from '../../utils/helpers';
 import { CertificateRenderer, exportOfficialCertificate } from '../CertificateRenderer';
@@ -95,6 +97,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | CourseStatus>('all');
+  const [summaryMonthKey, setSummaryMonthKey] = useState<string>(() => getMonthKey(new Date()));
 
   // Add / Edit Modal State
   const [modalOpen, setModalOpen] = useState(false);
@@ -166,36 +169,57 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     [approvedStudents]
   );
 
+  const summaryYearOptions = useMemo(() => {
+    const years = new Set<string>(['2023', '2024', '2025', '2026', '2027']);
+    const curY = summaryMonthKey.slice(0, 4);
+    if (/^\d{4}$/.test(curY)) years.add(curY);
+    approvedStudents.forEach((st) => {
+      if (st.admissionDate && st.admissionDate.length >= 4) years.add(st.admissionDate.slice(0, 4));
+      if (st.inactiveFromMonth && st.inactiveFromMonth.length >= 4) {
+        years.add(st.inactiveFromMonth.slice(0, 4));
+      }
+    });
+    return Array.from(years).sort();
+  }, [approvedStudents, summaryMonthKey]);
+
   const activeFeeSummary = useMemo(() => {
-    const activeOnly = approvedStudents.filter((s) => s.courseStatus === 'Active');
+    const activeInMonth = approvedStudents.filter((s) =>
+      isStudentActiveInMonth(s, summaryMonthKey)
+    );
     let totalMonthlyFees = 0;
-    let totalCourseFees = 0;
     let totalPaid = 0;
     let totalDue = 0;
 
-    activeOnly.forEach((st) => {
+    activeInMonth.forEach((st) => {
       if (st.studentType === 'Regular') {
-        totalMonthlyFees += Math.max(0, Number(st.monthlyFee) || 0);
-        const sum = calculateStudentPaymentSummary(st);
-        totalPaid += sum.totalPaidAmount;
-        totalDue += sum.totalDueAmount;
+        const fee = Math.max(0, Number(st.monthlyFee) || 0);
+        totalMonthlyFees += fee;
+        if (isRegularStudentPaidForMonth(st, summaryMonthKey)) {
+          totalPaid += fee;
+        } else {
+          totalDue += fee;
+        }
       } else {
         const cs = calculateCourseFeeSummary(st);
-        totalCourseFees += cs.totalCourseFee;
-        totalPaid += cs.totalPaid;
-        totalDue += Math.max(0, cs.dueBalance);
+        const paidInMonth = cs.payments
+          .filter(
+            (p) =>
+              p.paidDate &&
+              (p.paidDate.startsWith(`${summaryMonthKey}-`) ||
+                p.paidDate.slice(0, 7) === summaryMonthKey)
+          )
+          .reduce((sum, p) => sum + Math.max(0, Number(p.amountPaid) || 0), 0);
+        totalPaid += paidInMonth;
       }
     });
 
     return {
-      activeCount: activeOnly.length,
+      activeCount: activeInMonth.length,
       totalMonthlyFees,
-      totalCourseFees,
-      totalCombinedFees: totalMonthlyFees + totalCourseFees,
       totalPaid,
       totalDue,
     };
-  }, [approvedStudents]);
+  }, [approvedStudents, summaryMonthKey]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -778,41 +802,71 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
           </div>
         ) : (
           <>
-            {/* Top Active Students & Fees Summary Strip */}
-            <div className="px-5 py-3.5 sm:px-6 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-xs sm:text-sm">
-              <div className="flex items-center gap-2">
-                <span className="text-slate-500 font-medium">Active Students:</span>
-                <span className="font-mono-num font-bold text-[#0F172A] px-2 py-0.5 rounded-md bg-white border border-slate-200">
-                  {activeFeeSummary.activeCount}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-slate-500 font-medium">Total Monthly/Course Fees:</span>
-                <span className="font-mono-num font-bold text-[#1E3A8A]">
-                  {formatINR(activeFeeSummary.totalCombinedFees)}
-                </span>
-                {activeFeeSummary.totalMonthlyFees > 0 && activeFeeSummary.totalCourseFees > 0 && (
-                  <span className="text-[11px] font-mono-num text-slate-500">
-                    (Reg {formatINR(activeFeeSummary.totalMonthlyFees)} · Course{' '}
-                    {formatINR(activeFeeSummary.totalCourseFees)})
+            {/* Top Monthly Active Students & Fees Summary Strip */}
+            <div className="px-5 py-3.5 sm:px-6 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 text-xs sm:text-sm">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-500 font-medium">Active Students:</span>
+                  <span className="font-mono-num font-bold text-[#0F172A] px-2 py-0.5 rounded-md bg-white border border-slate-200">
+                    {activeFeeSummary.activeCount}
                   </span>
-                )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-500 font-medium">Total Monthly Fees:</span>
+                  <span className="font-mono-num font-bold text-[#1E3A8A]">
+                    {formatINR(activeFeeSummary.totalMonthlyFees)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-500 font-medium">Total Paid:</span>
+                  <span className="font-mono-num font-bold text-emerald-700">
+                    {formatINR(activeFeeSummary.totalPaid)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-500 font-medium">Total Due / Pending:</span>
+                  <span
+                    className={`font-mono-num font-bold ${
+                      activeFeeSummary.totalDue > 0 ? 'text-red-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {formatINR(activeFeeSummary.totalDue)}
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="text-slate-500 font-medium">Total Paid:</span>
-                <span className="font-mono-num font-bold text-emerald-700">
-                  {formatINR(activeFeeSummary.totalPaid)}
+
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">
+                  Month:
                 </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-slate-500 font-medium">Total Due / Pending:</span>
-                <span
-                  className={`font-mono-num font-bold ${
-                    activeFeeSummary.totalDue > 0 ? 'text-red-700' : 'text-emerald-700'
-                  }`}
+                <select
+                  aria-label="Summary month"
+                  value={summaryMonthKey.slice(5, 7)}
+                  onChange={(e) =>
+                    setSummaryMonthKey(`${summaryMonthKey.slice(0, 4)}-${e.target.value}`)
+                  }
+                  className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-lg text-slate-800"
                 >
-                  {formatINR(activeFeeSummary.totalDue)}
-                </span>
+                  {MONTH_NAMES.map((mName, idx) => (
+                    <option key={mName} value={String(idx + 1).padStart(2, '0')}>
+                      {mName}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Summary year"
+                  value={summaryMonthKey.slice(0, 4)}
+                  onChange={(e) =>
+                    setSummaryMonthKey(`${e.target.value}-${summaryMonthKey.slice(5, 7)}`)
+                  }
+                  className="px-2.5 py-1.5 text-xs font-mono-num font-semibold bg-white border border-slate-300 rounded-lg text-slate-800"
+                >
+                  {summaryYearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 
@@ -1005,6 +1059,11 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                         </button>
                       </div>
                     </div>
+                    {st.courseStatus === 'Inactive' && st.inactiveFromMonth && (
+                      <p className="text-[11px] font-mono-num font-semibold text-red-700 pt-1">
+                        Inactive from {formatMonthKey(st.inactiveFromMonth)}
+                      </p>
+                    )}
                     {st.courseStatus === 'Completed' && st.certificateNo && (
                       <p className="text-[11px] font-mono-num font-semibold text-amber-800 pt-1">
                         Certificate No: {st.certificateNo}
@@ -1194,6 +1253,11 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                             <option value="Inactive">Inactive</option>
                             <option value="Completed">Completed</option>
                           </select>
+                          {st.courseStatus === 'Inactive' && st.inactiveFromMonth && (
+                            <p className="text-[11px] font-mono-num font-semibold text-red-700 mt-1 whitespace-nowrap">
+                              From {formatMonthKey(st.inactiveFromMonth)}
+                            </p>
+                          )}
                           {st.courseStatus === 'Completed' && st.certificateNo && (
                             <p className="text-[11px] font-mono-num font-bold text-amber-800 mt-1 whitespace-nowrap">
                               {st.certificateNo}

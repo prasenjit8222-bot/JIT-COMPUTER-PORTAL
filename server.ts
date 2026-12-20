@@ -57,6 +57,43 @@ function hashQuestionText(text: string): string {
   return `q${(hash >>> 0).toString(36)}`;
 }
 
+const STOP_WORDS = new Set([
+  'which', 'what', 'when', 'where', 'who', 'whom', 'whose', 'why', 'how',
+  'the', 'is', 'are', 'was', 'were', 'in', 'on', 'at', 'of', 'to', 'for',
+  'a', 'an', 'and', 'or', 'by', 'from', 'with', 'used', 'following', 'below',
+  'into', 'that', 'this', 'does', 'can', 'will', 'not', 'its', 'has', 'have',
+  'কোন', 'কোনটি', 'কী', 'কি', 'কেন', 'কোথায়', 'কবে', 'কে', 'এবং', 'বা',
+  'এর', 'থেকে', 'জন্য', 'হয়', 'করা', 'একটি', 'নিচের',
+]);
+
+function extractTokens(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+  return new Set(words);
+}
+
+function isTooSimilar(candidate: string, existingSnippets: string[]): boolean {
+  const candTokens = extractTokens(candidate);
+  if (candTokens.size < 3) return false;
+  for (const prev of existingSnippets) {
+    const prevTokens = extractTokens(prev);
+    if (prevTokens.size < 3) continue;
+    let overlap = 0;
+    candTokens.forEach((t) => {
+      if (prevTokens.has(t)) overlap += 1;
+    });
+    const minLen = Math.min(candTokens.size, prevTokens.size);
+    if (minLen >= 3 && overlap / minLen >= 0.7) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i -= 1) {
@@ -188,7 +225,8 @@ function sanitizeBatch(
   nonce: string,
   courseId: string,
   language: 'en' | 'bn',
-  seenHashes: Set<string>
+  seenHashes: Set<string>,
+  seenSnippets: string[]
 ): CleanQuestion[] {
   if (!Array.isArray(parsed)) return [];
   const results: CleanQuestion[] = [];
@@ -211,10 +249,11 @@ function sanitizeBatch(
     }
 
     const qHash = hashQuestionText(question);
-    if (seenHashes.has(qHash)) {
+    if (seenHashes.has(qHash) || isTooSimilar(question, seenSnippets)) {
       return;
     }
     seenHashes.add(qHash);
+    seenSnippets.push(question.slice(0, 120));
 
     const rawExp =
       typeof item?.explanation === 'string' ? item.explanation.trim() : '';
@@ -331,8 +370,9 @@ async function startServer() {
               (q: unknown): q is string =>
                 typeof q === 'string' && q.trim().length > 0
             )
-            .slice(0, 40)
+            .slice(0, 60)
         : [];
+      const seenSnippets = [...avoidQuestions];
       const avoidHashes = new Set<string>(
         Array.isArray(req.body?.avoidHashes)
           ? req.body.avoidHashes.filter(
@@ -373,7 +413,8 @@ async function startServer() {
         nonce,
         courseId,
         language,
-        avoidHashes
+        avoidHashes,
+        seenSnippets
       );
 
       // Strict anti-repeat top-up if any duplicates were filtered out
@@ -406,7 +447,7 @@ async function startServer() {
         const topUpAvoid = [
           ...collected.map((q) => q.question.slice(0, 120)),
           ...avoidQuestions,
-        ].slice(0, 50);
+        ].slice(0, 65);
 
         const topUpRaw = await generateBatchFromGemini({
           language,
@@ -425,7 +466,8 @@ async function startServer() {
           `${nonce}-topup`,
           courseId,
           language,
-          avoidHashes
+          avoidHashes,
+          seenSnippets
         );
         collected.push(...extras);
       }
