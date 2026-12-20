@@ -44,6 +44,7 @@ import {
   getLastCompletedMonthKey,
   getMonthKey,
   getMonthsBetween,
+  getStatusChangeMonth,
   getTodayISO,
   isRegularStudentPaidForMonth,
   isStudentActiveInMonth,
@@ -242,7 +243,14 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
       const admKey = getAdmissionMonthKey(st.admissionDate);
       let row: StudentStatusRow;
 
-      if (st.courseStatus === 'Completed') {
+      const completedCutoff =
+        st.courseStatus === 'Completed' ? getStatusChangeMonth(st) : undefined;
+      if (
+        st.courseStatus === 'Completed' &&
+        (viewMode === 'monthly'
+          ? !isStudentActiveInMonth(st, selectedMonthKey)
+          : !completedCutoff || completedCutoff <= periodStartKey)
+      ) {
         const feeAmount =
           st.studentType === 'Course'
             ? calculateCourseFeeSummary(st).totalCourseFee
@@ -251,7 +259,13 @@ export const AdminProfitLossSection: React.FC<AdminProfitLossSectionProps> = ({
           student: st,
           bucket: 'completed',
           feeAmount,
-          feeHint: st.certificateNo || (st.studentType === 'Regular' ? 'per month' : 'course fee'),
+          feeHint:
+            st.certificateNo ||
+            (completedCutoff
+              ? `Completed ${formatMonthKey(completedCutoff)}`
+              : st.studentType === 'Regular'
+                ? 'per month'
+                : 'course fee'),
           statusLabel: 'Completed',
         };
         completed.push(row);

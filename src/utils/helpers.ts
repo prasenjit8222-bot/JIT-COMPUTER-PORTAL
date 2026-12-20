@@ -605,22 +605,46 @@ export function getEffectivePaidUpToMonth(
 }
 
 /**
+ * Returns the YYYY-MM month when a student was marked Inactive or Completed, if recorded.
+ * - Inactive: uses `inactiveFromMonth` (YYYY-MM).
+ * - Completed: uses `completionDate` (YYYY-MM-DD -> YYYY-MM).
+ */
+export function getStatusChangeMonth(student: Student): string | undefined {
+  if (student.courseStatus === 'Inactive') {
+    if (
+      typeof student.inactiveFromMonth === 'string' &&
+      /^\d{4}-\d{2}$/.test(student.inactiveFromMonth)
+    ) {
+      return student.inactiveFromMonth;
+    }
+    return undefined;
+  }
+  if (student.courseStatus === 'Completed') {
+    if (
+      typeof student.completionDate === 'string' &&
+      /^\d{4}-\d{2}/.test(student.completionDate)
+    ) {
+      return student.completionDate.slice(0, 7);
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
  * Exact completed-month due calculation for a Regular student.
  * A month M is counted as Due / Unpaid if and only if:
  *   paidUpTo < M <= lastCompletedMonth (and M >= joinMonth)
  * Never includes today's ongoing month.
- * Respects `inactiveFromMonth` cutoff for Inactive students.
+ * Respects `statusChangeMonth` (`inactiveFromMonth` / `completionDate`) cutoff for Inactive/Completed students.
  */
 export function getDueMonths(student: Student, today: Date = new Date()): string[] {
   if (student.studentType !== 'Regular') return [];
 
-  if (student.courseStatus === 'Inactive') {
-    if (
-      typeof student.inactiveFromMonth !== 'string' ||
-      !/^\d{4}-\d{2}$/.test(student.inactiveFromMonth)
-    ) {
-      return [];
-    }
+  let statusCutoffMonth: string | undefined;
+  if (student.courseStatus === 'Inactive' || student.courseStatus === 'Completed') {
+    statusCutoffMonth = getStatusChangeMonth(student);
+    if (!statusCutoffMonth) return [];
   }
 
   const joinMonth = getAdmissionMonthKey(student.admissionDate);
@@ -634,12 +658,8 @@ export function getDueMonths(student: Student, today: Date = new Date()): string
   if (startDueMonth > lastCompletedMonth) return [];
 
   let endDueMonth = lastCompletedMonth;
-  if (
-    student.courseStatus === 'Inactive' &&
-    typeof student.inactiveFromMonth === 'string' &&
-    /^\d{4}-\d{2}$/.test(student.inactiveFromMonth)
-  ) {
-    const lastActiveMonth = getPreviousMonthKey(student.inactiveFromMonth);
+  if (statusCutoffMonth) {
+    const lastActiveMonth = getPreviousMonthKey(statusCutoffMonth);
     if (lastActiveMonth < endDueMonth) endDueMonth = lastActiveMonth;
   }
 
@@ -671,12 +691,12 @@ export function isRegularStudentPaidForMonth(student: Student, monthKey: string)
 
 /**
  * Checks whether an Approved student is considered Active in a specific month `M` (YYYY-MM).
- * - Before joining month: false.
- * - Active: true from joining month onward.
- * - Inactive: if `inactiveFromMonth` is set, true strictly for months BEFORE `inactiveFromMonth`
- *   (preserving historical paid status & P&L income) and false from `inactiveFromMonth` onward.
- *   Legacy Inactive records without `inactiveFromMonth` return false.
- * - Completed: false for active monthly billing (Course feeHistory remains tracked separately).
+ * - Before joining month (`M < joinMonth`): false.
+ * - Active: true from joining month onward (`M >= joinMonth`).
+ * - Inactive / Completed: if `statusChangeMonth` (`inactiveFromMonth` or `completionDate`) is set,
+ *   true strictly for months BEFORE `statusChangeMonth` (`M < statusChangeMonth`) so historical
+ *   summaries & Profit & Loss stay intact, and false from `statusChangeMonth` onward (`M >= statusChangeMonth`).
+ *   Legacy records without a recorded cutoff month return false.
  */
 export function isStudentActiveInMonth(student: Student, monthKey: string): boolean {
   if (student.approvalStatus !== 'Approved') return false;
@@ -685,18 +705,10 @@ export function isStudentActiveInMonth(student: Student, monthKey: string): bool
   const admissionKey = getAdmissionMonthKey(student.admissionDate);
   if (monthKey < admissionKey) return false;
 
-  if (student.courseStatus === 'Inactive') {
-    if (
-      typeof student.inactiveFromMonth === 'string' &&
-      /^\d{4}-\d{2}$/.test(student.inactiveFromMonth)
-    ) {
-      return monthKey < student.inactiveFromMonth;
-    }
-    return false;
-  }
-
-  if (student.courseStatus === 'Completed') {
-    return false;
+  if (student.courseStatus === 'Inactive' || student.courseStatus === 'Completed') {
+    const cutoffMonth = getStatusChangeMonth(student);
+    if (!cutoffMonth) return false;
+    return monthKey < cutoffMonth;
   }
 
   return true;
@@ -837,8 +849,14 @@ export function calculateStudentPaymentSummary(
     };
   }
 
-  const paidUpToMonth = getEffectivePaidUpToMonth(student);
+  const paidUpToMonthRaw = getEffectivePaidUpToMonth(student);
   const joinMonth = getAdmissionMonthKey(student.admissionDate);
+  const hasExplicitPaidUpTo =
+    typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth);
+  const paidUpToMonth =
+    paidUpToMonthRaw && (paidUpToMonthRaw >= joinMonth || hasExplicitPaidUpTo)
+      ? paidUpToMonthRaw
+      : undefined;
   const extraKeys = [
     ...(Array.isArray(student.paidMonths) ? student.paidMonths : []),
     ...(Array.isArray(student.trackedMonths) ? student.trackedMonths : []),

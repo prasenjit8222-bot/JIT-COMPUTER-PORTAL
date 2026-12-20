@@ -1063,6 +1063,22 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                                       : ''}
                                   </span>
                                 </>
+                              ) : summary.paidMonthLabels.length === 0 ? (
+                                <>
+                                  <span className="text-slate-600 font-semibold">
+                                    No payments yet
+                                  </span>
+                                  {' · '}
+                                  {summary.dueCount > 0 ? (
+                                    <span className="text-red-700 font-semibold">
+                                      {summary.dueCount} Due ({summary.dueMonthLabels.slice(0, 2).join(', ')})
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-500 font-medium">
+                                      Joined {formatMonthKey(getAdmissionMonthKey(st.admissionDate))}
+                                    </span>
+                                  )}
+                                </>
                               ) : (
                                 <>
                                   <span className="text-emerald-700 font-semibold">
@@ -1287,6 +1303,25 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                                   </div>
                                   {summary.dueCount > 0 && (
                                     <p className="text-[11px] text-red-600 truncate max-w-[190px]">
+                                      {summary.dueMonthLabels.join(', ')}
+                                    </p>
+                                  )}
+                                </>
+                              ) : summary.paidMonthLabels.length === 0 ? (
+                                <>
+                                  <div className="text-xs font-semibold">
+                                    <span className="text-slate-600">No payments yet</span>
+                                    <span className="text-slate-300 mx-1.5">·</span>
+                                    {summary.dueCount > 0 ? (
+                                      <span className="text-red-700">{summary.dueCount} Due</span>
+                                    ) : (
+                                      <span className="text-slate-500 font-medium">
+                                        Joined {formatMonthKey(getAdmissionMonthKey(st.admissionDate))}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {summary.dueCount > 0 && (
+                                    <p className="text-[11px] text-red-600 truncate max-w-[160px]">
                                       {summary.dueMonthLabels.join(', ')}
                                     </p>
                                   )}
