@@ -166,22 +166,70 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     [approvedStudents]
   );
 
+  const activeFeeSummary = useMemo(() => {
+    const activeOnly = approvedStudents.filter((s) => s.courseStatus === 'Active');
+    let totalMonthlyFees = 0;
+    let totalCourseFees = 0;
+    let totalPaid = 0;
+    let totalDue = 0;
+
+    activeOnly.forEach((st) => {
+      if (st.studentType === 'Regular') {
+        totalMonthlyFees += Math.max(0, Number(st.monthlyFee) || 0);
+        const sum = calculateStudentPaymentSummary(st);
+        totalPaid += sum.totalPaidAmount;
+        totalDue += sum.totalDueAmount;
+      } else {
+        const cs = calculateCourseFeeSummary(st);
+        totalCourseFees += cs.totalCourseFee;
+        totalPaid += cs.totalPaid;
+        totalDue += Math.max(0, cs.dueBalance);
+      }
+    });
+
+    return {
+      activeCount: activeOnly.length,
+      totalMonthlyFees,
+      totalCourseFees,
+      totalCombinedFees: totalMonthlyFees + totalCourseFees,
+      totalPaid,
+      totalDue,
+    };
+  }, [approvedStudents]);
+
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
     const qDigits = canonicalPhone(q);
-    return approvedStudents.filter((s) => {
-      if (statusFilter !== 'all' && s.courseStatus !== statusFilter) return false;
-      if (!q) return true;
-      const c = data.courses.find((item) => item.id === s.courseId);
-      return (
-        s.name.toLowerCase().includes(q) ||
-        (qDigits.length > 0 && canonicalPhone(s.phone).includes(qDigits)) ||
-        s.phone.includes(q) ||
-        (c?.name.toLowerCase().includes(q) ?? false) ||
-        (c?.code.toLowerCase().includes(q) ?? false)
-      );
-    });
+    return approvedStudents
+      .filter((s) => {
+        if (statusFilter !== 'all' && s.courseStatus !== statusFilter) return false;
+        if (!q) return true;
+        const c = data.courses.find((item) => item.id === s.courseId);
+        return (
+          s.name.toLowerCase().includes(q) ||
+          (qDigits.length > 0 && canonicalPhone(s.phone).includes(qDigits)) ||
+          s.phone.includes(q) ||
+          (c?.name.toLowerCase().includes(q) ?? false) ||
+          (c?.code.toLowerCase().includes(q) ?? false)
+        );
+      })
+      .sort((a, b) => {
+        const aRank = a.courseStatus === 'Active' ? 0 : 1;
+        const bRank = b.courseStatus === 'Active' ? 0 : 1;
+        if (aRank !== bRank) return aRank - bRank;
+        return a.name.localeCompare(b.name);
+      });
   }, [approvedStudents, data.courses, search, statusFilter]);
+
+  const activeFilteredStudents = useMemo(
+    () => filteredStudents.filter((s) => s.courseStatus === 'Active'),
+    [filteredStudents]
+  );
+
+  const archivedFilteredStudents = useMemo(
+    () => filteredStudents.filter((s) => s.courseStatus !== 'Active'),
+    [filteredStudents]
+  );
 
   const formMonths = useMemo(() => {
     const currentKey = getMonthKey(new Date());
@@ -730,13 +778,69 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
           </div>
         ) : (
           <>
+            {/* Top Active Students & Fees Summary Strip */}
+            <div className="px-5 py-3.5 sm:px-6 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-xs sm:text-sm">
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500 font-medium">Active Students:</span>
+                <span className="font-mono-num font-bold text-[#0F172A] px-2 py-0.5 rounded-md bg-white border border-slate-200">
+                  {activeFeeSummary.activeCount}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500 font-medium">Total Monthly/Course Fees:</span>
+                <span className="font-mono-num font-bold text-[#1E3A8A]">
+                  {formatINR(activeFeeSummary.totalCombinedFees)}
+                </span>
+                {activeFeeSummary.totalMonthlyFees > 0 && activeFeeSummary.totalCourseFees > 0 && (
+                  <span className="text-[11px] font-mono-num text-slate-500">
+                    (Reg {formatINR(activeFeeSummary.totalMonthlyFees)} · Course{' '}
+                    {formatINR(activeFeeSummary.totalCourseFees)})
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500 font-medium">Total Paid:</span>
+                <span className="font-mono-num font-bold text-emerald-700">
+                  {formatINR(activeFeeSummary.totalPaid)}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500 font-medium">Total Due / Pending:</span>
+                <span
+                  className={`font-mono-num font-bold ${
+                    activeFeeSummary.totalDue > 0 ? 'text-red-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {formatINR(activeFeeSummary.totalDue)}
+                </span>
+              </div>
+            </div>
+
             {/* Mobile & Tablet Cards */}
             <div className="xl:hidden divide-y divide-slate-100">
-              {filteredStudents.map((st) => {
+              {filteredStudents.map((st, idx) => {
+                const showArchivedDivider =
+                  statusFilter === 'all' &&
+                  st.courseStatus !== 'Active' &&
+                  (idx === 0 || filteredStudents[idx - 1].courseStatus === 'Active') &&
+                  activeFilteredStudents.length > 0;
                 const c = data.courses.find((item) => item.id === st.courseId);
                 const summary = calculateStudentPaymentSummary(st);
                 return (
-                  <div key={st.id} className="p-4 sm:p-5 space-y-3">
+                  <React.Fragment key={st.id}>
+                    {showArchivedDivider && (
+                      <div className="px-4 py-2.5 bg-slate-100/90 border-y border-slate-200 flex items-center justify-between text-xs font-bold text-slate-600 uppercase tracking-wide">
+                        <span>Inactive / Completed Students</span>
+                        <span className="font-mono-num text-slate-500">
+                          {archivedFilteredStudents.length}
+                        </span>
+                      </div>
+                    )}
+                    <div
+                      className={`p-4 sm:p-5 space-y-3 ${
+                        st.courseStatus !== 'Active' ? 'bg-slate-50/60' : ''
+                      }`}
+                    >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
@@ -907,6 +1011,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                       </p>
                     )}
                   </div>
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -927,10 +1032,35 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredStudents.map((st) => {
+                  {filteredStudents.map((st, idx) => {
+                    const showArchivedDivider =
+                      statusFilter === 'all' &&
+                      st.courseStatus !== 'Active' &&
+                      (idx === 0 || filteredStudents[idx - 1].courseStatus === 'Active') &&
+                      activeFilteredStudents.length > 0;
                     const summary = calculateStudentPaymentSummary(st);
                     return (
-                      <tr key={st.id} className="hover:bg-slate-50/70">
+                      <React.Fragment key={st.id}>
+                        {showArchivedDivider && (
+                          <tr className="bg-slate-100/90 border-y border-slate-200">
+                            <td
+                              colSpan={8}
+                              className="py-2.5 px-5 text-xs font-bold text-slate-600 uppercase tracking-wide"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span>Inactive / Completed Students</span>
+                                <span className="font-mono-num text-slate-500">
+                                  {archivedFilteredStudents.length}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        <tr
+                          className={`hover:bg-slate-50/70 ${
+                            st.courseStatus !== 'Active' ? 'bg-slate-50/50' : ''
+                          }`}
+                        >
                         <td className="py-3.5 px-5">
                           <div className="flex items-center gap-2">
                             <p className="font-semibold text-[#0F172A]">{st.name}</p>
@@ -1115,6 +1245,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                           </div>
                         </td>
                       </tr>
+                      </React.Fragment>
                     );
                   })}
                 </tbody>

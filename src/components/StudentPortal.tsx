@@ -24,6 +24,9 @@ import {
   XCircle,
   Lightbulb,
   ArrowLeft,
+  ChevronDown,
+  Download,
+  Medal,
 } from 'lucide-react';
 import { INSTITUTE_LOGO_IMAGE } from '../data/seedData';
 import {
@@ -43,11 +46,18 @@ import {
   getTodayISO,
   isStudentLockedByMandatoryExam,
 } from '../utils/helpers';
+import {
+  calculateExamStats,
+  getAwardsForStudent,
+  RankedStudentEntry,
+} from '../utils/awards';
+import { downloadAwardCertificatePDF } from '../utils/awardCertificate';
 import { generateDynamic15Quiz } from '../services/quizService';
 import { CertificateRenderer } from './CertificateRenderer';
 
 const QUIZ_CATEGORY_STYLES: Record<QuizCategory, string> = {
   'Basic Computer': 'bg-blue-50 text-[#1E3A8A] border-blue-200',
+  'Computer Hardware': 'bg-orange-50 text-orange-800 border-orange-200',
   'MS Office': 'bg-emerald-50 text-emerald-700 border-emerald-200',
   'General Knowledge': 'bg-amber-50 text-amber-800 border-amber-200',
   'Googly / Logic': 'bg-purple-50 text-purple-700 border-purple-200',
@@ -55,6 +65,7 @@ const QUIZ_CATEGORY_STYLES: Record<QuizCategory, string> = {
 
 const QUIZ_TOPICS: QuizCategory[] = [
   'Basic Computer',
+  'Computer Hardware',
   'MS Office',
   'General Knowledge',
   'Googly / Logic',
@@ -70,6 +81,7 @@ interface StudentPortalProps {
     unlockMandatory: boolean,
     seenMeta?: { hashes: string[]; snippets: string[] }
   ) => void;
+  onRecordAwardDownload: (studentId: string, awardKey: string) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', title: string, description?: string) => void;
 }
 
@@ -80,11 +92,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   student,
   onLogout,
   onSubmitExam,
+  onRecordAwardDownload,
   onNotify,
 }) => {
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [selectedLanguage, setSelectedLanguage] = useState<QuizLanguage>('en');
   const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
+  const [syllabusOpen, setSyllabusOpen] = useState(false);
+  const [downloadingAwardKey, setDownloadingAwardKey] = useState<string | null>(null);
   const [examInProgress, setExamInProgress] = useState<{
     isMandatory: boolean;
     title: string;
@@ -114,6 +129,42 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     () => data.courses.find((c) => c.id === student.courseId),
     [data.courses, student.courseId]
   );
+
+  const overallExamStats = useMemo(
+    () => calculateExamStats(student),
+    [student]
+  );
+
+  const earnedAwards = useMemo(
+    () => getAwardsForStudent(data, student.id),
+    [data, student.id]
+  );
+
+  const handleDownloadAward = async (entry: RankedStudentEntry) => {
+    if (student.awardDownloads?.[entry.awardKey] || downloadingAwardKey) return;
+    setDownloadingAwardKey(entry.awardKey);
+    try {
+      const fileName = await downloadAwardCertificatePDF(
+        entry,
+        data.certificateConfig,
+        data.instituteContact
+      );
+      onRecordAwardDownload(student.id, entry.awardKey);
+      onNotify(
+        'success',
+        `${entry.awardTitle} Certificate Downloaded`,
+        `Saved ${fileName}. One-time download recorded for ${entry.periodLabel}.`
+      );
+    } catch {
+      onNotify(
+        'error',
+        'Download Failed',
+        'Could not generate the award certificate. Please try again.'
+      );
+    } finally {
+      setDownloadingAwardKey(null);
+    }
+  };
 
   const paymentSummary = useMemo(
     () => calculateStudentPaymentSummary(student),
@@ -197,7 +248,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         result.source === 'ai'
           ? `15 Fresh AI Questions Ready (${langLabel})`
           : `15 Randomized Questions Ready (${langLabel})`,
-        'Covers Basic Computer, MS Office, General Knowledge & Googly / Logic.'
+        'Covers Basic Computer, Computer Hardware, MS Office, GK & Googly / Logic.'
       );
     } catch {
       onNotify('error', 'Unable to Start Quiz', 'Please check your connection and try again.');
@@ -508,8 +559,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               title="Total MCQ Exam Points Earned"
             >
               <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
-              <span className="font-mono-num text-sm font-bold">{student.examPoints}</span>
+              <span className="font-mono-num text-sm font-bold">
+                {student.examPoints}
+              </span>
               <span className="text-[11px] text-slate-300 hidden sm:inline">Points</span>
+              {overallExamStats.totalMaxPoints > 0 && (
+                <span className="font-mono-num text-[11px] font-bold text-amber-300">
+                  ({overallExamStats.averagePercentage}%)
+                </span>
+              )}
             </div>
 
             <button
@@ -558,7 +616,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               <div>
                 <p className="text-xs text-slate-500">Topics</p>
                 <p className="font-semibold text-slate-900 mt-0.5 text-xs leading-snug">
-                  Basic Computer, MS Office, GK &amp; Googly Logic
+                  Basic Computer, Hardware, MS Office, GK &amp; Googly Logic
                 </p>
               </div>
             </div>
@@ -754,6 +812,95 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
             {activeView === 'overview' && (
               <div className="space-y-6">
+                {/* Hall of Fame Award Certificates (Shown ONLY if student is Top 2 for Year or Month) */}
+                {earnedAwards.length > 0 && (
+                  <section className="bg-gradient-to-br from-[#0F172A] via-[#172554] to-[#1E3A8A] border border-amber-400/50 rounded-2xl p-5 sm:p-6 text-white shadow-sm space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-11 h-11 rounded-xl bg-amber-400/15 border border-amber-300/40 text-amber-300 flex items-center justify-center shrink-0">
+                          <Medal className="w-6 h-6" />
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                            JIT Hall of Fame Winner
+                          </p>
+                          <h2 className="font-display text-lg font-bold text-white leading-tight">
+                            Congratulations! Your Award Certificate Is Ready
+                          </h2>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      {earnedAwards.map((award) => {
+                        const downloadedDate = student.awardDownloads?.[award.awardKey];
+                        const isDownloaded = Boolean(downloadedDate);
+                        const isBusy = downloadingAwardKey === award.awardKey;
+
+                        return (
+                          <div
+                            key={award.awardKey}
+                            className="bg-white/10 border border-white/15 rounded-xl p-4 flex flex-col justify-between gap-3"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-400 text-[#0F172A]">
+                                  Rank #{award.rank}
+                                </span>
+                                <span className="font-mono-num text-[11px] font-semibold text-amber-200">
+                                  {award.periodLabel}
+                                </span>
+                              </div>
+                              <h3 className="font-display font-bold text-base text-white pt-1">
+                                {award.awardTitle}
+                              </h3>
+                              <p className="font-mono-num text-xs text-slate-200">
+                                {award.points} Pts · {award.averagePercentage}% Avg
+                                {award.isPaymentRegular ? ' · 0 Due ✓' : ''}
+                              </p>
+                            </div>
+
+                            {isDownloaded ? (
+                              <button
+                                type="button"
+                                disabled
+                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-bold rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 cursor-not-allowed"
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                Already Downloaded ✓
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleDownloadAward(award)}
+                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-bold rounded-lg bg-amber-400 hover:bg-amber-300 text-[#0F172A] transition-colors disabled:opacity-70"
+                              >
+                                {isBusy ? (
+                                  <>
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                    Preparing Certificate...
+                                  </>
+                                ) : (
+                                  <>
+                                    <Download className="w-4 h-4" />
+                                    Download Award Certificate
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            {isDownloaded && (
+                              <p className="text-[10px] text-slate-300 text-center font-mono-num">
+                                Downloaded on {formatReadableDate(downloadedDate)} · One-time limit per period
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
                 {/* Student Details Card */}
                 <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs">
                   <h2 className="font-display text-lg font-bold text-[#0F172A] mb-4">
@@ -780,6 +927,21 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       <p className="font-semibold text-sm sm:text-base text-[#0F172A] mt-1">
                         {course ? `${course.name} (${course.code})` : '—'}
                       </p>
+                      {course && course.syllabus && course.syllabus.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSyllabusOpen((prev) => !prev)}
+                          aria-expanded={syllabusOpen}
+                          className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A8A] hover:text-[#0F172A] transition-colors"
+                        >
+                          <span>View Course Syllabus / কী কী শিখবে</span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                              syllabusOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                      )}
                     </div>
                     <div className="bg-slate-50 border border-slate-100 rounded-xl p-4">
                       <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
@@ -812,9 +974,49 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       </div>
                       <p className="font-mono-num font-bold text-base text-[#0F172A] mt-1">
                         {student.examPoints} Points
+                        {overallExamStats.totalMaxPoints > 0 && (
+                          <span className="ml-1.5 text-sm font-bold text-emerald-700">
+                            ({overallExamStats.averagePercentage}%)
+                          </span>
+                        )}
                       </p>
                     </div>
                   </div>
+
+                  {/* Expandable Course Syllabus Accordion Panel */}
+                  {syllabusOpen && course && course.syllabus && course.syllabus.length > 0 && (
+                    <div className="mt-4 bg-blue-50/50 border border-blue-200 rounded-xl p-4 sm:p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <BookOpen className="w-4 h-4 text-[#1E3A8A]" />
+                          <h3 className="font-display font-bold text-sm sm:text-base text-[#0F172A]">
+                            {course.name} — Syllabus / কী কী শিখবে
+                          </h3>
+                        </div>
+                        <span className="font-mono-num text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white text-[#1E3A8A] border border-blue-200">
+                          {course.duration} · {course.syllabus.length} Modules
+                        </span>
+                      </div>
+                      {course.description && (
+                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                          {course.description}
+                        </p>
+                      )}
+                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                        {course.syllabus.map((topic, idx) => (
+                          <li
+                            key={`${course.id}-syl-${idx}`}
+                            className="flex items-start gap-2.5 bg-white border border-blue-100 rounded-lg px-3 py-2.5 text-xs sm:text-sm text-slate-800"
+                          >
+                            <span className="font-mono-num text-[11px] font-bold w-5 h-5 rounded-md bg-[#1E3A8A] text-white flex items-center justify-center shrink-0 mt-0.5">
+                              {idx + 1}
+                            </span>
+                            <span className="leading-snug">{topic}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </section>
 
                 {/* Dedicated Fee Breakdown by Student Type (Regular vs Course) */}
@@ -1476,16 +1678,19 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       )}
                     </div>
 
-                    {/* 4 Mixed Topic Chips */}
+                    {/* 5 Mixed Topic Chips */}
                     <div className="flex flex-wrap gap-2">
                       <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['Basic Computer']}`}>
-                        4 Basic Computer
+                        3 Basic Computer
+                      </span>
+                      <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['Computer Hardware']}`}>
+                        3 Computer Hardware
                       </span>
                       <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['MS Office']}`}>
-                        4 MS Office
+                        3 MS Office
                       </span>
                       <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['General Knowledge']}`}>
-                        4 General Knowledge
+                        3 General Knowledge
                       </span>
                       <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${QUIZ_CATEGORY_STYLES['Googly / Logic']}`}>
                         3 Googly / Logic
@@ -1526,6 +1731,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     </h3>
                     <span className="font-mono-num text-xs font-semibold text-slate-600">
                       Total: {student.examPoints} Pts
+                      {overallExamStats.totalMaxPoints > 0
+                        ? ` (${overallExamStats.averagePercentage}%)`
+                        : ''}
                     </span>
                   </div>
 

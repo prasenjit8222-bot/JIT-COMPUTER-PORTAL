@@ -86,6 +86,16 @@ export function normalizeStudent(raw: Student): Student {
     attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
     feeHistory,
     examHistory: Array.isArray(raw.examHistory) ? raw.examHistory : [],
+    seenQuizHashes: Array.isArray(raw.seenQuizHashes)
+      ? raw.seenQuizHashes.filter((h) => typeof h === 'string')
+      : undefined,
+    seenQuizSnippets: Array.isArray(raw.seenQuizSnippets)
+      ? raw.seenQuizSnippets.filter((s) => typeof s === 'string')
+      : undefined,
+    awardDownloads:
+      raw.awardDownloads && typeof raw.awardDownloads === 'object'
+        ? raw.awardDownloads
+        : undefined,
     notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
   };
 }

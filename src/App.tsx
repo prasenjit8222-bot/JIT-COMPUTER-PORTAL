@@ -236,10 +236,10 @@ export default function App() {
     hasMutatedRef.current = true;
 
     const mergedHashes = seenMeta?.hashes?.length
-      ? Array.from(new Set([...seenMeta.hashes, ...(existing.seenQuizHashes || [])])).slice(0, 300)
+      ? Array.from(new Set([...seenMeta.hashes, ...(existing.seenQuizHashes || [])])).slice(0, 350)
       : existing.seenQuizHashes;
     const mergedSnippets = seenMeta?.snippets?.length
-      ? Array.from(new Set([...seenMeta.snippets, ...(existing.seenQuizSnippets || [])])).slice(0, 40)
+      ? Array.from(new Set([...seenMeta.snippets, ...(existing.seenQuizSnippets || [])])).slice(0, 50)
       : existing.seenQuizSnippets;
 
     const updatedStudent: Student = {
@@ -266,6 +266,27 @@ export default function App() {
       ],
     };
 
+    setData((prev) => ({
+      ...prev,
+      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    }));
+    fireCloud(saveStudentToCloud(updatedStudent));
+  };
+
+  const handleRecordAwardDownload = (studentId: string, awardKey: string) => {
+    const currentData = dataRef.current;
+    const existing = currentData.students.find((s) => s.id === studentId);
+    if (!existing) return;
+    if (existing.awardDownloads?.[awardKey]) return;
+    hasMutatedRef.current = true;
+    const nextDownloads = {
+      ...(existing.awardDownloads || {}),
+      [awardKey]: getTodayISO(),
+    };
+    const updatedStudent: Student = {
+      ...existing,
+      awardDownloads: nextDownloads,
+    };
     setData((prev) => ({
       ...prev,
       students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
@@ -953,6 +974,7 @@ export default function App() {
             addToast('info', 'Signed Out', 'Returned to JIT STUDENTS PORTAL login.');
           }}
           onSubmitExam={handleSubmitExam}
+          onRecordAwardDownload={handleRecordAwardDownload}
           onNotify={addToast}
         />
       ) : (

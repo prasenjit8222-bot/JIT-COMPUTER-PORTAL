@@ -14,6 +14,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 type QuizCategory =
   | 'Basic Computer'
+  | 'Computer Hardware'
   | 'MS Office'
   | 'General Knowledge'
   | 'Googly / Logic';
@@ -86,6 +87,24 @@ function normalizeCategory(raw: unknown, fallbackIdx: number): QuizCategory {
   if (typeof raw === 'string') {
     const lower = raw.toLowerCase();
     if (
+      lower.includes('hardware') ||
+      lower.includes('motherboard') ||
+      lower.includes('smps') ||
+      lower.includes('bios') ||
+      lower.includes('cmos') ||
+      lower.includes('ssd') ||
+      lower.includes('hdd') ||
+      lower.includes('port') ||
+      lower.includes('hdmi') ||
+      lower.includes('sata') ||
+      lower.includes('pcie') ||
+      lower.includes('peripheral') ||
+      lower.includes('gpu') ||
+      lower.includes('power supply')
+    ) {
+      return 'Computer Hardware';
+    }
+    if (
       lower.includes('office') ||
       lower.includes('word') ||
       lower.includes('excel') ||
@@ -96,7 +115,6 @@ function normalizeCategory(raw: unknown, fallbackIdx: number): QuizCategory {
     if (
       lower.includes('basic') ||
       lower.includes('computer') ||
-      lower.includes('hardware') ||
       lower.includes('os')
     ) {
       return 'Basic Computer';
@@ -118,8 +136,9 @@ function normalizeCategory(raw: unknown, fallbackIdx: number): QuizCategory {
       return 'General Knowledge';
     }
   }
-  if (fallbackIdx < 4) return 'Basic Computer';
-  if (fallbackIdx < 8) return 'MS Office';
+  if (fallbackIdx < 3) return 'Basic Computer';
+  if (fallbackIdx < 6) return 'Computer Hardware';
+  if (fallbackIdx < 9) return 'MS Office';
   if (fallbackIdx < 12) return 'General Knowledge';
   return 'Googly / Logic';
 }
@@ -133,6 +152,7 @@ const QUIZ_SCHEMA = {
         type: 'string',
         enum: [
           'Basic Computer',
+          'Computer Hardware',
           'MS Office',
           'General Knowledge',
           'Googly / Logic',
@@ -240,9 +260,17 @@ async function generateBatchFromGemini(params: {
       ? `\nCRITICAL ANTI-REPEAT RULE — Do NOT repeat, translate, or closely paraphrase ANY of these previously asked questions:\n- ${params.avoidQuestions.join('\n- ')}`
       : '';
 
+  const subtopicLenses = [
+    'Focus on intermediate practical concepts, less common shortcuts, and surprising everyday facts.',
+    'Focus on troubleshooting, real office scenarios, modern hardware ports, and clever lateral-thinking puzzles.',
+    'Focus on foundational terminology, Excel functions, West Bengal & India current facts, and number logic.',
+    'Focus on storage architectures, BIOS/UEFI, PowerPoint/Word mastery, science GK, and tricky wordplay riddles.',
+  ];
+  const lens = subtopicLenses[Math.floor(Math.random() * subtopicLenses.length)];
+
   const prompt = [
     `Generate exactly ${params.count} brand-new, unique, unambiguous multiple-choice questions (MCQs) for a student enrolled in "${params.courseName}" at JIT Computer Training Institute (West Bengal, India).`,
-    `Session variation seed: ${params.nonce} — choose completely fresh concepts, shortcuts, Excel formulas, GK facts, and clever brain teasers.`,
+    `Session random seed: ${params.nonce}. ${lens}`,
     params.distributionNote,
     `Every question MUST include a short, easy-to-understand 1–2 sentence "explanation" explaining WHY the correct answer is right, written in the exact same chosen language.`,
     `Ensure each question has EXACTLY 4 distinct options and ONLY 1 factually correct answer with accurate 0-based correctIndex (0, 1, 2, or 3).`,
@@ -317,18 +345,23 @@ async function startServer() {
         avoidHashes.add(hashQuestionText(snippet));
       });
 
-      const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const clientSeed =
+        typeof req.body?.randomSeed === 'string' && req.body.randomSeed.trim()
+          ? req.body.randomSeed.trim().slice(0, 32)
+          : Math.random().toString(36).slice(2, 8);
+      const nonce = `${clientSeed}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
-      // Primary generation: 15 fresh questions across 4 exact topics
+      // Primary generation: 15 fresh questions across 5 exact topics (3 each)
       const rawBatch = await generateBatchFromGemini({
         language,
         courseName,
         count: 15,
         distributionNote: [
           'Exact category distribution (total = 15):',
-          '- 4 questions with category "Basic Computer" (hardware, memory, OS, internet, file formats, shortcuts, networking)',
-          '- 4 questions with category "MS Office" (MS Word, MS Excel formulas/functions, MS PowerPoint shortcuts/views)',
-          '- 4 questions with category "General Knowledge" (India, West Bengal, science, geography, inventions, technology)',
+          '- 3 questions with category "Basic Computer" (operating systems, files, internet, cyber safety, number systems, software)',
+          '- 3 questions with category "Computer Hardware" (CPU, RAM, Motherboard, SSD/HDD, Ports like HDMI/VGA/RJ-45, SMPS, BIOS, CMOS, Peripherals, cooling)',
+          '- 3 questions with category "MS Office" (MS Word, MS Excel formulas/functions, MS PowerPoint shortcuts/views)',
+          '- 3 questions with category "General Knowledge" (India, West Bengal, science, geography, inventions, technology)',
           '- 3 questions with category "Googly / Logic" (fun tricky riddles, lateral-thinking googly questions, number series, logical reasoning)',
         ].join('\n'),
         avoidQuestions,
@@ -348,6 +381,7 @@ async function startServer() {
         const missingCount = 15 - collected.length;
         const catCounts: Record<QuizCategory, number> = {
           'Basic Computer': 0,
+          'Computer Hardware': 0,
           'MS Office': 0,
           'General Knowledge': 0,
           'Googly / Logic': 0,
@@ -356,9 +390,10 @@ async function startServer() {
           catCounts[q.category] += 1;
         });
         const targets: Record<QuizCategory, number> = {
-          'Basic Computer': 4,
-          'MS Office': 4,
-          'General Knowledge': 4,
+          'Basic Computer': 3,
+          'Computer Hardware': 3,
+          'MS Office': 3,
+          'General Knowledge': 3,
           'Googly / Logic': 3,
         };
         const missingLines = (Object.keys(targets) as QuizCategory[])
@@ -371,7 +406,7 @@ async function startServer() {
         const topUpAvoid = [
           ...collected.map((q) => q.question.slice(0, 120)),
           ...avoidQuestions,
-        ].slice(0, 45);
+        ].slice(0, 50);
 
         const topUpRaw = await generateBatchFromGemini({
           language,
@@ -380,7 +415,7 @@ async function startServer() {
           distributionNote:
             missingLines.length > 0
               ? `Exact category distribution (total = ${missingCount}):\n${missingLines.join('\n')}`
-              : `Generate ${missingCount} mixed questions across Basic Computer, MS Office, General Knowledge, and Googly / Logic.`,
+              : `Generate ${missingCount} mixed questions across Basic Computer, Computer Hardware, MS Office, General Knowledge, and Googly / Logic.`,
           avoidQuestions: topUpAvoid,
           nonce: `${nonce}-topup`,
         });

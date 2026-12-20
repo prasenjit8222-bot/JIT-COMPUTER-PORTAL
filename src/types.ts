@@ -20,6 +20,7 @@ export type IncomeCategory = 'Course' | 'Regular' | 'Cyber Café';
 export type QuizLanguage = 'en' | 'bn';
 export type QuizCategory =
   | 'Basic Computer'
+  | 'Computer Hardware'
   | 'MS Office'
   | 'General Knowledge'
   | 'Googly / Logic';
@@ -120,6 +121,7 @@ export interface Student {
   mandatoryExamClearedGlobalAt?: string; // ISO timestamp/date matching globalMandatoryExamTriggeredAt
   seenQuizHashes?: string[]; // Per-student hashes of previously asked quiz questions (anti-repeat)
   seenQuizSnippets?: string[]; // Recent question snippets sent to generator to prevent repeats
+  awardDownloads?: Record<string, string>; // One-time award certificate download dates keyed by e.g. "year_2026" or "month_2026-12"
   // Official Certificate Fields (auto-populated & locked when status = Completed)
   photoDataUrl?: string; // Passport-size student photo (data URL)
   certificateNo?: string; // e.g. JITCTI 0112

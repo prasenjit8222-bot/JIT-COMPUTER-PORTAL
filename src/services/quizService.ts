@@ -100,17 +100,18 @@ export async function generateDynamic15Quiz(params: {
   const localSeen = readLocalSeen(studentId);
   const mergedHashes = Array.from(
     new Set([...firestoreSeenHashes, ...localSeen.hashes])
-  ).slice(0, 300);
+  ).slice(0, 350);
   const mergedSnippets = Array.from(
     new Set([...firestoreSeenSnippets, ...localSeen.snippets])
-  ).slice(0, 40);
+  ).slice(0, 50);
   const seenHashSet = new Set<string>(mergedHashes);
+  const randomSeed = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   const defaultExpPrefix =
     language === 'bn' ? 'সঠিক উত্তর: ' : 'Correct answer: ';
 
   try {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 32000);
     const response = await fetch('/api/generate-quiz', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -120,6 +121,7 @@ export async function generateDynamic15Quiz(params: {
         courseName: courseName || 'Computer Training',
         avoidQuestions: mergedSnippets,
         avoidHashes: mergedHashes,
+        randomSeed,
       }),
       signal: controller.signal,
     });
@@ -165,13 +167,15 @@ export async function generateDynamic15Quiz(params: {
         // Auto-replace any filtered duplicates so the student always gets exactly 15 unique questions
         if (deduped.length < 15) {
           const targets: Array<{ category: QuizCategory; count: number }> = [
-            { category: 'Basic Computer', count: 4 },
-            { category: 'MS Office', count: 4 },
-            { category: 'General Knowledge', count: 4 },
+            { category: 'Basic Computer', count: 3 },
+            { category: 'Computer Hardware', count: 3 },
+            { category: 'MS Office', count: 3 },
+            { category: 'General Knowledge', count: 3 },
             { category: 'Googly / Logic', count: 3 },
           ];
           const existingCats: Record<QuizCategory, number> = {
             'Basic Computer': 0,
+            'Computer Hardware': 0,
             'MS Office': 0,
             'General Knowledge': 0,
             'Googly / Logic': 0,

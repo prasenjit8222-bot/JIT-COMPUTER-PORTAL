@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Phone,
@@ -10,10 +10,14 @@ import {
   XCircle,
   X,
   AlertCircle,
+  Trophy,
+  Medal,
+  Award,
 } from 'lucide-react';
 import { AppData, Student } from '../types';
 import { CAMPUS_LAB_IMAGE, INSTITUTE_LOGO_IMAGE } from '../data/seedData';
 import { buildWhatsAppHref, canonicalPhone, formatReadableDate } from '../utils/helpers';
+import { computeHallOfFame } from '../utils/awards';
 
 const AUTHORIZED_ADMIN_MOBILE_ID = '8017462677';
 const SECRET_CLICK_TARGET = 5;
@@ -60,6 +64,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [secretAdminModalOpen, setSecretAdminModalOpen] = useState(false);
   const [adminMobileId, setAdminMobileId] = useState('');
   const [adminError, setAdminError] = useState('');
+
+  const hallOfFame = useMemo(() => computeHallOfFame(data), [data]);
 
   const handleSecretBrandClick = () => {
     const now = Date.now();
@@ -456,8 +462,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </div>
       </header>
 
-      {/* Main 2-Column Layout */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-8 lg:py-12 flex items-center">
+      {/* Main Content: 2-Column Hero/Login + Hall of Fame Leaderboard */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-8 lg:py-10 flex flex-col justify-center gap-8">
         <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
           {/* Left Institutional Panel */}
           <div className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-slate-200 bg-[#0F172A] min-h-[260px] sm:min-h-[320px] lg:min-h-[520px] flex flex-col justify-end">
@@ -711,6 +717,175 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Hall of Fame / Achievers Leaderboard (Student of the Year & Student of the Month) */}
+        <section
+          aria-label="Hall of Fame Achievers"
+          className="w-full bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs space-y-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0">
+                <Trophy className="w-6 h-6" />
+              </div>
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#1E3A8A]">
+                  Jharna Institute of Technology (JIT)
+                </p>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-[#0F172A]">
+                  Hall of Fame &amp; Top Achievers
+                </h2>
+              </div>
+            </div>
+            <p className="text-xs text-slate-500">
+              Ranked by Exam Points, Average % &amp; Up-to-Date Fee Regularity
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Student of the Year (Top 2) */}
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                <div className="flex items-center gap-2">
+                  <Award className="w-5 h-5 text-amber-600 shrink-0" />
+                  <h3 className="font-display font-bold text-base text-[#0F172A]">
+                    Student of the Year
+                  </h3>
+                </div>
+                <span className="font-mono-num text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#0F172A] text-amber-300">
+                  {hallOfFame.yearLabel}
+                </span>
+              </div>
+
+              {hallOfFame.studentOfTheYear.length === 0 ? (
+                <p className="text-xs sm:text-sm text-slate-500 py-4 text-center">
+                  Rankings update automatically as students complete MCQ exams and keep fees current.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {hallOfFame.studentOfTheYear.map((entry) => (
+                    <div
+                      key={`year-${entry.student.id}`}
+                      className={`bg-white border rounded-xl p-4 flex items-center justify-between gap-3 ${
+                        entry.rank === 1 ? 'border-amber-300 shadow-xs' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center font-mono-num font-bold text-sm shrink-0 border ${
+                            entry.rank === 1
+                              ? 'bg-amber-50 text-amber-700 border-amber-300'
+                              : 'bg-slate-100 text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          #{entry.rank}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-display font-bold text-sm sm:text-base text-[#0F172A] truncate">
+                            {entry.student.name}
+                          </p>
+                          <p className="text-xs text-slate-500 truncate">
+                            {entry.courseCode}
+                            {entry.isPaymentRegular ? ' · Fees Up to Date ✓' : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono-num text-xs sm:text-sm font-bold text-[#1E3A8A]">
+                          {entry.points} Pts · {entry.averagePercentage}%
+                        </p>
+                        <span
+                          className={`inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            entry.isPaymentRegular
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {entry.isPaymentRegular ? '0 Due ✓' : `${entry.examCount} Exams`}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Student of the Month (Top 2) */}
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                <div className="flex items-center gap-2">
+                  <Medal className="w-5 h-5 text-[#1E3A8A] shrink-0" />
+                  <h3 className="font-display font-bold text-base text-[#0F172A]">
+                    Student of the Month
+                  </h3>
+                </div>
+                <span className="font-mono-num text-xs font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-[#1E3A8A] border border-blue-200">
+                  {hallOfFame.monthLabel}
+                </span>
+              </div>
+
+              {hallOfFame.studentOfTheMonth.length === 0 ? (
+                <p className="text-xs sm:text-sm text-slate-500 py-4 text-center">
+                  Active students qualify automatically through monthly exams and timely fee payments.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {hallOfFame.studentOfTheMonth.map((entry) => (
+                    <div
+                      key={`month-${entry.student.id}`}
+                      className={`bg-white border rounded-xl p-4 flex items-center justify-between gap-3 ${
+                        entry.rank === 1 ? 'border-blue-300 shadow-xs' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center font-mono-num font-bold text-sm shrink-0 border ${
+                            entry.rank === 1
+                              ? 'bg-blue-50 text-[#1E3A8A] border-blue-300'
+                              : 'bg-slate-100 text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          #{entry.rank}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-display font-bold text-sm sm:text-base text-[#0F172A] truncate">
+                            {entry.student.name}
+                          </p>
+                          <p className="text-xs text-slate-500 truncate">
+                            {entry.courseCode}
+                            {entry.isPaymentRegular ? ' · Fees Paid ✓' : ' · Fee Pending'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono-num text-xs sm:text-sm font-bold text-[#1E3A8A]">
+                          {entry.examCount > 0
+                            ? `${entry.points} Pts · ${entry.averagePercentage}%`
+                            : entry.isPaymentRegular
+                            ? 'Regular Payer'
+                            : 'Active'}
+                        </p>
+                        <span
+                          className={`inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            entry.isPaymentRegular
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {entry.isPaymentRegular ? '0 Due ✓' : 'Payment Due'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-500 text-center">
+            Winners can sign in with their registered mobile number to claim their one-time official Award Certificate.
+          </p>
+        </section>
       </main>
 
       {secretAdminModal}

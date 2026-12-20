@@ -43,7 +43,8 @@ service cloud.firestore {
           'lastReminderSentAt', 'examPoints', 'examHistory', 'mandatoryExamDue',
           'mandatoryExamLabel', 'lastQuarterlyExamDate', 'mandatoryExamClearedGlobalAt',
           'photoDataUrl', 'certificateNo', 'certificateDuration', 'certificateGrade',
-          'certificateIssuedYear', 'notifications'
+          'certificateIssuedYear', 'notifications', 'seenQuizHashes', 'seenQuizSnippets',
+          'awardDownloads'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
@@ -83,7 +84,10 @@ service cloud.firestore {
         isOptString(data, 'certificateDuration', 64) &&
         isOptString(data, 'certificateGrade', 32) &&
         isOptString(data, 'certificateIssuedYear', 10) &&
-        isOptList(data, 'notifications', 100);
+        isOptList(data, 'notifications', 100) &&
+        isOptList(data, 'seenQuizHashes', 400) &&
+        isOptList(data, 'seenQuizSnippets', 60) &&
+        (!( 'awardDownloads' in data ) || data.awardDownloads is map);
     }
 
     function isValidCourse(data) {

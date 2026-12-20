@@ -96,6 +96,95 @@ const ENGLISH_QUIZ_BANK: RawQuizItem[] = [
       'Antivirus software scans, detects, and removes harmful viruses, trojans, and malware to keep your computer and files safe.',
   },
 
+  // Computer Hardware (8)
+  {
+    id: 'en-hw-1',
+    category: 'Computer Hardware',
+    question: 'What does SMPS stand for inside a desktop computer cabinet?',
+    options: [
+      'System Memory Power Slot',
+      'Switched-Mode Power Supply',
+      'Standard Main Processing System',
+      'Serial Motherboard Power Socket',
+    ],
+    correctIndex: 1,
+    explanation:
+      'SMPS (Switched-Mode Power Supply) converts AC electricity from the wall outlet into stable DC voltages needed by the motherboard, CPU, and drives.',
+  },
+  {
+    id: 'en-hw-2',
+    category: 'Computer Hardware',
+    question: 'Which main circuit board connects the CPU, RAM, storage, and all peripherals together?',
+    options: ['Graphics Card', 'Motherboard', 'Heat Sink', 'Power Supply'],
+    correctIndex: 1,
+    explanation:
+      'The motherboard is the primary printed circuit board that provides slots, buses, and connectors so every hardware component can communicate.',
+  },
+  {
+    id: 'en-hw-3',
+    category: 'Computer Hardware',
+    question: 'What is the main advantage of an SSD over a traditional HDD?',
+    options: [
+      'It uses spinning magnetic platters',
+      'Much faster boot and file access speeds with no moving parts',
+      'It requires no power to operate',
+      'It stores data only in RAM',
+    ],
+    correctIndex: 1,
+    explanation:
+      'An SSD (Solid State Drive) uses flash memory chips instead of spinning disks, making it much faster, quieter, and more shock-resistant than an HDD.',
+  },
+  {
+    id: 'en-hw-4',
+    category: 'Computer Hardware',
+    question: 'What is the full form of BIOS?',
+    options: [
+      'Basic Input Output System',
+      'Binary Internal Operating Software',
+      'Built-In Optical Storage',
+      'Bus Interface Operating Slot',
+    ],
+    correctIndex: 0,
+    explanation:
+      'BIOS (Basic Input Output System) is firmware stored on the motherboard that runs hardware checks (POST) and starts the operating system at boot.',
+  },
+  {
+    id: 'en-hw-5',
+    category: 'Computer Hardware',
+    question: 'Which port carries BOTH high-definition video and digital audio through a single cable?',
+    options: ['VGA', 'PS/2', 'HDMI', 'RJ-45'],
+    correctIndex: 2,
+    explanation:
+      'HDMI (High-Definition Multimedia Interface) transmits uncompressed digital video and audio simultaneously, unlike VGA which carries only analog video.',
+  },
+  {
+    id: 'en-hw-6',
+    category: 'Computer Hardware',
+    question: 'Which small battery on the motherboard preserves the system date, time, and BIOS settings when powered off?',
+    options: ['Li-Ion UPS Battery', 'CMOS Battery (CR2032)', 'AA Alkaline Cell', 'SSD Capacitor'],
+    correctIndex: 1,
+    explanation:
+      'The coin-shaped CMOS battery keeps the Real-Time Clock and BIOS configuration chip powered even when the computer is unplugged.',
+  },
+  {
+    id: 'en-hw-7',
+    category: 'Computer Hardware',
+    question: 'Which connector is standard for plugging a wired Ethernet internet cable into a PC?',
+    options: ['USB-A', 'RJ-45', '3.5 mm Jack', 'SATA'],
+    correctIndex: 1,
+    explanation:
+      'An RJ-45 connector links twisted-pair LAN/Ethernet cables from your router or switch directly to the computer network port.',
+  },
+  {
+    id: 'en-hw-8',
+    category: 'Computer Hardware',
+    question: 'Which hardware component applies cooling paste between itself and the CPU chip to prevent overheating?',
+    options: ['Heat Sink / CPU Cooler', 'RAM Module', 'Hard Disk Cable', 'CMOS Chip'],
+    correctIndex: 0,
+    explanation:
+      'Thermal paste fills microscopic air gaps between the CPU and the heat sink/cooler fan so heat transfers efficiently away from the processor.',
+  },
+
   // MS Office (8)
   {
     id: 'en-mo-1',
@@ -415,6 +504,95 @@ const BENGALI_QUIZ_BANK: RawQuizItem[] = [
     correctIndex: 1,
     explanation:
       'অ্যান্টিভাইরাস সফটওয়্যার কম্পিউটার স্ক্যান করে ক্ষতিকর ভাইরাস ও ম্যালওয়্যার খুঁজে বের করে এবং মুছে ফেলে।',
+  },
+
+  // Computer Hardware (8)
+  {
+    id: 'bn-hw-1',
+    category: 'Computer Hardware',
+    question: 'ডেস্কটপ কম্পিউটারে SMPS-এর পূর্ণরূপ কী?',
+    options: [
+      'System Memory Power Slot',
+      'Switched-Mode Power Supply',
+      'Standard Main Processing System',
+      'Serial Motherboard Power Socket',
+    ],
+    correctIndex: 1,
+    explanation:
+      'SMPS (Switched-Mode Power Supply) AC বিদ্যুৎকে স্থিতিশীল DC ভোল্টেজে রূপান্তর করে মাদারবোর্ড, CPU ও ড্রাইভে সরবরাহ করে।',
+  },
+  {
+    id: 'bn-hw-2',
+    category: 'Computer Hardware',
+    question: 'কোন মূল সার্কিট বোর্ডের সাথে CPU, RAM, স্টোরেজ ও সব পেরিফেরাল যুক্ত থাকে?',
+    options: ['গ্রাফিক্স কার্ড', 'মাদারবোর্ড (Motherboard)', 'হিট সিঙ্ক', 'পাওয়ার সাপ্লাই'],
+    correctIndex: 1,
+    explanation:
+      'মাদারবোর্ড হলো কম্পিউটারের প্রধান সার্কিট বোর্ড, যার মাধ্যমে সব হার্ডওয়্যার অংশ পরস্পরের সাথে যোগাযোগ করে।',
+  },
+  {
+    id: 'bn-hw-3',
+    category: 'Computer Hardware',
+    question: 'সাধারণ HDD-এর তুলনায় SSD-এর সবচেয়ে বড় সুবিধা কী?',
+    options: [
+      'এতে ঘূর্ণায়মান ম্যাগনেটিক ডিস্ক থাকে',
+      'এটি অনেক বেশি দ্রুত বুট হয় এবং কোনো ঘূর্ণায়মান অংশ থাকে না',
+      'এটি চালাতে বিদ্যুৎ লাগে না',
+      'এতে ডেটা শুধু RAM-এ থাকে',
+    ],
+    correctIndex: 1,
+    explanation:
+      'SSD (Solid State Drive) ফ্ল্যাশ মেমরি ব্যবহার করে, তাই এটি HDD-এর চেয়ে অনেক বেশি দ্রুত, শব্দহীন এবং টেকসই।',
+  },
+  {
+    id: 'bn-hw-4',
+    category: 'Computer Hardware',
+    question: 'BIOS-এর পূর্ণরূপ কী?',
+    options: [
+      'Basic Input Output System',
+      'Binary Internal Operating Software',
+      'Built-In Optical Storage',
+      'Bus Interface Operating Slot',
+    ],
+    correctIndex: 0,
+    explanation:
+      'BIOS (Basic Input Output System) কম্পিউটার চালু হওয়ার সময় হার্ডওয়্যার পরীক্ষা (POST) করে অপারেটিং সিস্টেম চালু করে।',
+  },
+  {
+    id: 'bn-hw-5',
+    category: 'Computer Hardware',
+    question: 'কোন পোর্টের মাধ্যমে একটি কেবলেই HD ভিডিও এবং ডিজিটাল অডিও দুটিই একসাথে যায়?',
+    options: ['VGA', 'PS/2', 'HDMI', 'RJ-45'],
+    correctIndex: 2,
+    explanation:
+      'HDMI পোর্ট একই কেবলে ডিজিটাল ভিডিও ও অডিও বহন করে, যেখানে VGA শুধু অ্যানালগ ভিডিও পাঠাতে পারে।',
+  },
+  {
+    id: 'bn-hw-6',
+    category: 'Computer Hardware',
+    question: 'বিদ্যুৎ বন্ধ থাকলেও মাদারবোর্ডের কোন ছোট ব্যাটারি তারিখ, সময় ও BIOS সেটিংস সংরক্ষণ করে?',
+    options: ['UPS ব্যাটারি', 'CMOS ব্যাটারি (CR2032)', 'AA ব্যাটারি', 'SSD ক্যাপাসিটর'],
+    correctIndex: 1,
+    explanation:
+      'মাদারবোর্ডে থাকা কয়েনের মতো CMOS ব্যাটারি কম্পিউটার বন্ধ থাকলেও সিস্টেম ঘড়ি ও BIOS সেটিংস চালু রাখে।',
+  },
+  {
+    id: 'bn-hw-7',
+    category: 'Computer Hardware',
+    question: 'কম্পিউটারে তারযুক্ত ইন্টারনেট (Ethernet/LAN) কেবল লাগানোর জন্য কোন কানেক্টর ব্যবহার করা হয়?',
+    options: ['USB-A', 'RJ-45', '3.5 mm জ্যাক', 'SATA'],
+    correctIndex: 1,
+    explanation:
+      'রাউটার বা সুইচ থেকে আসা Ethernet/LAN কেবল কম্পিউটারে সংযুক্ত করতে RJ-45 কানেক্টর ব্যবহার করা হয়।',
+  },
+  {
+    id: 'bn-hw-8',
+    category: 'Computer Hardware',
+    question: 'CPU অতিরিক্ত গরম হওয়া আটকাতে CPU-এর ওপর থার্মাল পেস্ট দিয়ে কোন যন্ত্রটি বসানো হয়?',
+    options: ['হিট সিঙ্ক / CPU কুলার', 'RAM মডিউল', 'হার্ড ডিস্ক কেবল', 'CMOS চিপ'],
+    correctIndex: 0,
+    explanation:
+      'থার্মাল পেস্ট ও হিট সিঙ্ক/CPU কুলার ফ্যান একসাথে কাজ করে প্রসেসরের তাপ দ্রুত বাইরে সরিয়ে দেয়।',
   },
 
   // MS Office (8)
@@ -747,10 +925,11 @@ export function pickReplacementFallbackQuestions(
 }
 
 /**
- * Generates a balanced, randomized 15-question fallback quiz across the 4 exact topics:
- *  - 4 Basic Computer
- *  - 4 MS Office
- *  - 4 General Knowledge
+ * Generates a balanced, randomized 15-question fallback quiz across the 5 exact topics:
+ *  - 3 Basic Computer
+ *  - 3 Computer Hardware
+ *  - 3 MS Office
+ *  - 3 General Knowledge
  *  - 3 Googly / Logic
  * Strictly avoids previously seen hashes where possible.
  */
@@ -763,9 +942,10 @@ export function buildFallback15Quiz(
   const recentIds = new Set(readRecentQuizHistory());
 
   const quotas: Array<{ category: QuizCategory; count: number }> = [
-    { category: 'Basic Computer', count: 4 },
-    { category: 'MS Office', count: 4 },
-    { category: 'General Knowledge', count: 4 },
+    { category: 'Basic Computer', count: 3 },
+    { category: 'Computer Hardware', count: 3 },
+    { category: 'MS Office', count: 3 },
+    { category: 'General Knowledge', count: 3 },
     { category: 'Googly / Logic', count: 3 },
   ];
 
