@@ -34,6 +34,105 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+const AUTHORIZED_SIGNATURE_SRC = '/assets/aistudio/image_a6d81d06.png';
+let cachedBlueSignatureDataUrl: string | null = null;
+
+/**
+ * Loads the uploaded Director & Principal handwritten signature, strips the white background
+ * and tiny bottom-right corner artifact, tight-crops around the ink strokes, upscales smoothly,
+ * and recolors strokes to crisp Deep Blue wet-ink (#0b2c86) for screen, print, JPG, and PDF parity.
+ */
+async function loadBlueInkSignatureDataUrl(): Promise<string> {
+  if (cachedBlueSignatureDataUrl) return cachedBlueSignatureDataUrl;
+  const img = await loadImage(AUTHORIZED_SIGNATURE_SRC);
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+
+  const scanCanvas = document.createElement('canvas');
+  scanCanvas.width = w;
+  scanCanvas.height = h;
+  const scanCtx = scanCanvas.getContext('2d');
+  if (!scanCtx) return AUTHORIZED_SIGNATURE_SRC;
+
+  scanCtx.fillStyle = '#FFFFFF';
+  scanCtx.fillRect(0, 0, w, h);
+  scanCtx.drawImage(img, 0, 0, w, h);
+  const srcData = scanCtx.getImageData(0, 0, w, h);
+  const px = srcData.data;
+
+  // Mask out the small blue corner artifact and locate exact signature ink bounds
+  let minX = w;
+  let minY = h;
+  let maxX = 0;
+  let maxY = 0;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      const r = px[i];
+      const g = px[i + 1];
+      const b = px[i + 2];
+      // Clear light-blue/lavender corner artifact pixels
+      if (b - r > 15 && b > 150) {
+        px[i] = 255;
+        px[i + 1] = 255;
+        px[i + 2] = 255;
+        continue;
+      }
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (luma < 220) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  scanCtx.putImageData(srcData, 0, 0);
+
+  if (maxX <= minX || maxY <= minY) return AUTHORIZED_SIGNATURE_SRC;
+
+  const pad = 2;
+  const cropX = Math.max(0, minX - pad);
+  const cropY = Math.max(0, minY - pad);
+  const cropW = Math.min(w - cropX, maxX - minX + 1 + pad * 2);
+  const cropH = Math.min(h - cropY, maxY - minY + 1 + pad * 2);
+
+  // Upscale 4x smoothly before luminance-to-alpha deep blue ink recoloring
+  const scale = 4;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = cropW * scale;
+  outCanvas.height = cropH * scale;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) return AUTHORIZED_SIGNATURE_SRC;
+
+  outCtx.fillStyle = '#FFFFFF';
+  outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = 'high';
+  outCtx.drawImage(scanCanvas, cropX, cropY, cropW, cropH, 0, 0, outCanvas.width, outCanvas.height);
+
+  const outData = outCtx.getImageData(0, 0, outCanvas.width, outCanvas.height);
+  const op = outData.data;
+  // Target Deep Blue ink: #0b2c86 (RGB 11, 44, 134)
+  for (let i = 0; i < op.length; i += 4) {
+    const luma = 0.299 * op[i] + 0.587 * op[i + 1] + 0.114 * op[i + 2];
+    if (luma >= 232) {
+      op[i + 3] = 0;
+    } else {
+      const strength = Math.min(1, Math.max(0, (232 - luma) / 135));
+      const alpha = Math.round(Math.pow(strength, 0.78) * 255);
+      op[i] = 11;
+      op[i + 1] = 44;
+      op[i + 2] = 134;
+      op[i + 3] = alpha;
+    }
+  }
+  outCtx.putImageData(outData, 0, 0);
+
+  cachedBlueSignatureDataUrl = outCanvas.toDataURL('image/png');
+  return cachedBlueSignatureDataUrl;
+}
+
 /**
  * Draws an ornate royal-blue Celtic knotwork corner motif onto a 2D canvas context
  * with origin (0, 0) as the outer corner pointing inward towards (+x, +y).
@@ -591,17 +690,36 @@ export async function exportOfficialCertificate(
     // optional crest
   }
 
-  // Far Right: Official Authorized Signature
+  // Far Right: Official Authorized Signature (Uploaded handwritten deep-blue ink)
   ctx.textAlign = 'center';
+  try {
+    const blueSigDataUrl = await loadBlueInkSignatureDataUrl();
+    const sigImg = await loadImage(blueSigDataUrl);
+    const sigMaxW = 242;
+    const sigMaxH = 104;
+    const sigRatio = sigImg.width / sigImg.height;
+    let sigW = sigMaxW;
+    let sigH = sigW / sigRatio;
+    if (sigH > sigMaxH) {
+      sigH = sigMaxH;
+      sigW = sigH * sigRatio;
+    }
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(sigImg, 1372 - sigW / 2, footerBottomY - 40 - 6 - sigH, sigW, sigH);
+    ctx.restore();
+  } catch {
+    ctx.fillStyle = '#0B2C86';
+    ctx.font = 'italic 36px "Playfair Display", Georgia, serif';
+    ctx.fillText('Authorized Sign', 1372, footerBottomY - 62);
+  }
   ctx.strokeStyle = '#0A2E7A';
   ctx.lineWidth = 2.2;
   ctx.beginPath();
   ctx.moveTo(1235, footerBottomY - 40);
   ctx.lineTo(1508, footerBottomY - 40);
   ctx.stroke();
-  ctx.fillStyle = '#0A2E7A';
-  ctx.font = 'italic 36px "Playfair Display", Georgia, serif';
-  ctx.fillText('Authorized Sign', 1372, footerBottomY - 62);
   ctx.fillStyle = '#1E3A8A';
   ctx.font = '700 21px "DM Sans", Arial, sans-serif';
   ctx.fillText(config.directorTitle || 'Director & Principal', 1372, footerBottomY - 8);
@@ -755,6 +873,7 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
   onActionSuccess,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [signatureUrl, setSignatureUrl] = useState<string>('');
   const [busy, setBusy] = useState<'jpg' | 'pdf' | null>(null);
 
   const certNo = student.certificateNo || 'JITCTI 0112';
@@ -785,6 +904,20 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
       active = false;
     };
   }, [qrValue]);
+
+  useEffect(() => {
+    let active = true;
+    loadBlueInkSignatureDataUrl()
+      .then((url) => {
+        if (active) setSignatureUrl(url);
+      })
+      .catch(() => {
+        if (active) setSignatureUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleDownload = async (format: 'jpg' | 'pdf') => {
     setBusy(format);
@@ -1061,12 +1194,13 @@ export const CertificateRenderer: React.FC<CertificateRendererProps> = ({
 
             {/* Authorized Sign */}
             <div className="w-[22%] shrink-0 text-center pb-[0.5%]">
-              <p
-                className="font-cert-serif italic text-[#0A2E7A] leading-none pb-[5%] border-b-2 border-[#0A2E7A]"
-                style={{ fontSize: '2.15cqi' }}
-              >
-                Authorized Sign
-              </p>
+              <div className="flex items-end justify-center border-b-2 border-[#0A2E7A] pb-[3%] min-h-[42px] h-[5.2cqi] max-h-[58px]">
+                <img
+                  src={signatureUrl || AUTHORIZED_SIGNATURE_SRC}
+                  alt="Director & Principal signature"
+                  className="max-h-[52px] h-full w-auto max-w-[92%] object-contain object-bottom mix-blend-multiply select-none"
+                />
+              </div>
               <p
                 className="text-[#1E3A8A] font-bold mt-[4.5%] truncate"
                 style={{ fontSize: '1.3cqi' }}
