@@ -52,7 +52,10 @@ import {
   RankedStudentEntry,
 } from '../utils/awards';
 import { downloadAwardCertificatePDF } from '../utils/awardCertificate';
-import { generateDynamic15Quiz } from '../services/quizService';
+import {
+  generateDynamic15Quiz,
+  TranslatedQuestionPatch,
+} from '../services/quizService';
 import {
   computeSyllabusProgress,
   getCourseSyllabusModules,
@@ -101,6 +104,7 @@ interface StudentPortalProps {
       customPoolReset?: boolean;
     }
   ) => void;
+  onCacheTranslatedQuestions?: (patches: TranslatedQuestionPatch[]) => void;
   onToggleSyllabusModule?: (studentId: string, moduleId: string) => void;
   onNotify: (type: 'success' | 'info' | 'warning' | 'error', title: string, description?: string) => void;
 }
@@ -114,6 +118,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   onSubmitExam,
   onRecordAwardDownload,
   onRecordSeenQuestions,
+  onCacheTranslatedQuestions,
   onToggleSyllabusModule,
   onNotify,
 }) => {
@@ -263,6 +268,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         firestoreSeenSnippets: student.seenQuizSnippets,
         customQuestions: data.customQuestions || [],
         seenQuestionIds: student.seenQuestionIds || [],
+        onTranslatedQuestions: onCacheTranslatedQuestions,
       });
 
       const langLabel = result.language === 'bn' ? 'বাংলা' : 'English';

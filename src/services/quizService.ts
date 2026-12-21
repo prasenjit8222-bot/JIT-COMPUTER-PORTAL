@@ -137,17 +137,173 @@ function selectBalancedCustomQuestions(
   return picked;
 }
 
+const BENGALI_CHAR_REGEX = /[\u0980-\u09FF]/;
+
+function hasBengali(text?: string): boolean {
+  return typeof text === 'string' && BENGALI_CHAR_REGEX.test(text);
+}
+
+function needsLanguageTranslation(
+  custom: CustomQuestion,
+  language: QuizLanguage
+): boolean {
+  if (language === 'en') {
+    if (!custom.questionEn?.trim() || hasBengali(custom.questionEn)) return true;
+    if (
+      !Array.isArray(custom.optionsEn) ||
+      custom.optionsEn.length !== 4 ||
+      custom.optionsEn.some((opt) => !opt?.trim() || hasBengali(opt))
+    ) {
+      return true;
+    }
+    if (!custom.explanationEn?.trim() || hasBengali(custom.explanationEn)) {
+      return true;
+    }
+    return false;
+  }
+
+  // language === 'bn'
+  if (!custom.questionBn?.trim() || !hasBengali(custom.questionBn)) return true;
+  if (
+    !Array.isArray(custom.optionsBn) ||
+    custom.optionsBn.length !== 4 ||
+    custom.optionsBn.some((opt) => !opt?.trim())
+  ) {
+    return true;
+  }
+  if (!custom.explanationBn?.trim() || !hasBengali(custom.explanationBn)) {
+    return true;
+  }
+  return false;
+}
+
+export interface TranslatedQuestionPatch {
+  id: string;
+  patch: Partial<
+    Pick<
+      CustomQuestion,
+      | 'questionEn'
+      | 'optionsEn'
+      | 'explanationEn'
+      | 'questionBn'
+      | 'optionsBn'
+      | 'explanationBn'
+    >
+  >;
+}
+
+async function translateCustomQuestionsIfNeeded(
+  picked: CustomQuestion[],
+  language: QuizLanguage
+): Promise<{
+  ready: CustomQuestion[];
+  patches: TranslatedQuestionPatch[];
+}> {
+  const ready: CustomQuestion[] = [];
+  const toTranslate: CustomQuestion[] = [];
+
+  picked.forEach((cq) => {
+    if (needsLanguageTranslation(cq, language)) {
+      toTranslate.push(cq);
+    } else {
+      ready.push(cq);
+    }
+  });
+
+  if (toTranslate.length === 0) {
+    return { ready, patches: [] };
+  }
+
+  const patches: TranslatedQuestionPatch[] = [];
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+    const items = toTranslate.map((cq) => {
+      const useBnAsSource = language === 'en';
+      const sourceQuestion = useBnAsSource
+        ? cq.questionBn || cq.questionEn
+        : cq.questionEn || cq.questionBn;
+      const sourceOptions = useBnAsSource
+        ? Array.isArray(cq.optionsBn) && cq.optionsBn.length === 4 && cq.optionsBn.every(Boolean)
+          ? cq.optionsBn
+          : cq.optionsEn
+        : Array.isArray(cq.optionsEn) && cq.optionsEn.length === 4 && cq.optionsEn.every(Boolean)
+          ? cq.optionsEn
+          : cq.optionsBn;
+      const sourceExp = useBnAsSource
+        ? cq.explanationBn || cq.explanationEn
+        : cq.explanationEn || cq.explanationBn;
+      return {
+        id: cq.id,
+        question: sourceQuestion,
+        options: sourceOptions,
+        correctIndex: cq.correctIndex,
+        explanation: sourceExp,
+      };
+    });
+
+    const response = await fetch('/api/translate-mcqs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetLanguage: language, items }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timeoutId);
+
+    if (response.ok) {
+      const payload = (await response.json()) as {
+        translations?: Array<{
+          id: string;
+          question: string;
+          options: [string, string, string, string];
+          explanation: string;
+        }>;
+      };
+      const byId = new Map(
+        (Array.isArray(payload.translations) ? payload.translations : []).map((t) => [
+          t.id,
+          t,
+        ])
+      );
+
+      toTranslate.forEach((cq) => {
+        const translated = byId.get(cq.id);
+        if (!translated) return;
+        const patch: TranslatedQuestionPatch['patch'] =
+          language === 'en'
+            ? {
+                questionEn: translated.question,
+                optionsEn: translated.options,
+                explanationEn: translated.explanation,
+              }
+            : {
+                questionBn: translated.question,
+                optionsBn: translated.options,
+                explanationBn: translated.explanation,
+              };
+        const updated: CustomQuestion = { ...cq, ...patch };
+        if (!needsLanguageTranslation(updated, language)) {
+          ready.push(updated);
+          patches.push({ id: cq.id, patch });
+        }
+      });
+    }
+  } catch {
+    // If translation API is unreachable, omit wrong-language items so zero language mixing occurs.
+  }
+
+  return { ready, patches };
+}
+
 function customToExamQuestion(
   custom: CustomQuestion,
   language: QuizLanguage,
   courseId: string
 ): ExamQuestion {
   const useBn = language === 'bn';
-  const questionText = (useBn ? custom.questionBn : custom.questionEn) || custom.questionEn;
-  const rawOptions =
-    useBn && Array.isArray(custom.optionsBn) && custom.optionsBn.length === 4 && custom.optionsBn.every(Boolean)
-      ? custom.optionsBn
-      : custom.optionsEn;
+  const questionText = useBn ? custom.questionBn : custom.questionEn;
+  const rawOptions = useBn ? custom.optionsBn : custom.optionsEn;
   const safeIndex =
     Number.isInteger(custom.correctIndex) &&
     custom.correctIndex >= 0 &&
@@ -197,6 +353,7 @@ export async function generateDynamic15Quiz(params: {
   firestoreSeenSnippets?: string[];
   customQuestions?: CustomQuestion[];
   seenQuestionIds?: string[];
+  onTranslatedQuestions?: (patches: TranslatedQuestionPatch[]) => void;
 }): Promise<GeneratedQuizResult> {
   const {
     studentId,
@@ -207,6 +364,7 @@ export async function generateDynamic15Quiz(params: {
     firestoreSeenSnippets = [],
     customQuestions = [],
     seenQuestionIds = [],
+    onTranslatedQuestions,
   } = params;
 
   const localSeen = readLocalSeen(studentId);
@@ -226,9 +384,9 @@ export async function generateDynamic15Quiz(params: {
     (q) =>
       q &&
       typeof q.id === 'string' &&
-      Boolean(q.questionEn) &&
-      Array.isArray(q.optionsEn) &&
-      q.optionsEn.length === 4
+      (Boolean(q.questionEn) || Boolean(q.questionBn)) &&
+      ((Array.isArray(q.optionsEn) && q.optionsEn.length === 4) ||
+        (Array.isArray(q.optionsBn) && q.optionsBn.length === 4))
   );
   const seenIdSet = new Set<string>(seenQuestionIds);
   const unseenCustom = validCustom.filter((q) => !seenIdSet.has(q.id));
@@ -238,10 +396,18 @@ export async function generateDynamic15Quiz(params: {
     candidatePool,
     Math.min(7, candidatePool.length)
   );
-  const selectedCustomExams: ExamQuestion[] = pickedCustomRaw.map((cq) =>
+
+  // Translate any picked custom question missing the student's chosen language BEFORE display
+  const { ready: readyCustomRaw, patches: translationPatches } =
+    await translateCustomQuestionsIfNeeded(pickedCustomRaw, language);
+  if (translationPatches.length > 0) {
+    onTranslatedQuestions?.(translationPatches);
+  }
+
+  const selectedCustomExams: ExamQuestion[] = readyCustomRaw.map((cq) =>
     customToExamQuestion(cq, language, courseId)
   );
-  const newSeenQuestionIds = pickedCustomRaw.map((cq) => cq.id);
+  const newSeenQuestionIds = readyCustomRaw.map((cq) => cq.id);
 
   // Track chosen custom questions so live AI never duplicates them
   const batchSeen = new Set<string>(seenHashSet);
@@ -304,6 +470,18 @@ export async function generateDynamic15Quiz(params: {
               typeof raw.explanation === 'string' && raw.explanation.trim()
                 ? raw.explanation.trim()
                 : `${defaultExpPrefix}${raw.options[safeIndex]}.`;
+            // Enforce strict single-language purity on AI-generated questions too
+            if (language === 'en') {
+              if (
+                hasBengali(raw.question) ||
+                raw.options.some((o) => hasBengali(o)) ||
+                hasBengali(explanation)
+              ) {
+                return;
+              }
+            } else if (!hasBengali(raw.question) || !hasBengali(explanation)) {
+              return;
+            }
             collected.push(
               randomizeQuestionOptions({
                 ...raw,

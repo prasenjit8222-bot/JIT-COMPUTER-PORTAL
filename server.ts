@@ -286,6 +286,25 @@ const ALLOWED_EXTRACT_MIME_TYPES = new Set([
   'image/webp',
 ]);
 
+const TRANSLATE_MCQ_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      question: { type: 'string' },
+      options: {
+        type: 'array',
+        items: { type: 'string' },
+      },
+      explanation: { type: 'string' },
+    },
+    required: ['id', 'question', 'options', 'explanation'],
+  },
+};
+
+const BENGALI_CHAR_REGEX = /[\u0980-\u09FF]/;
+
 function extractInteractionText(interaction: {
   output_text?: string;
   steps?: Array<{
@@ -659,6 +678,184 @@ async function startServer() {
         err instanceof Error
           ? err.message
           : 'Failed to extract MCQs from the uploaded file.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/translate-mcqs', async (req, res) => {
+    try {
+      if (!ai || !process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'GEMINI_API_KEY is not configured on the server.',
+        });
+        return;
+      }
+
+      const targetLanguage: 'en' | 'bn' =
+        req.body?.targetLanguage === 'bn' ? 'bn' : 'en';
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0) {
+        res.json({ translations: [] });
+        return;
+      }
+
+      interface TranslateInputItem {
+        id: string;
+        question: string;
+        options: string[];
+        correctIndex: number;
+        explanation: string;
+      }
+
+      const sanitizedInput: TranslateInputItem[] = rawItems
+        .slice(0, 15)
+        .map((raw: Record<string, unknown>): TranslateInputItem | null => {
+          const id = typeof raw?.id === 'string' ? raw.id.trim().slice(0, 160) : '';
+          const question =
+            typeof raw?.question === 'string' ? raw.question.trim().slice(0, 1000) : '';
+          const optsRaw = Array.isArray(raw?.options) ? raw.options : [];
+          const options = optsRaw
+            .slice(0, 4)
+            .map((o) => String(o ?? '').trim().slice(0, 260));
+          const rawIdx = Number(raw?.correctIndex);
+          const correctIndex =
+            Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx <= 3 ? rawIdx : 0;
+          const explanation =
+            typeof raw?.explanation === 'string'
+              ? raw.explanation.trim().slice(0, 1200)
+              : '';
+          if (!id || !question || options.length !== 4 || options.some((o) => !o)) {
+            return null;
+          }
+          return { id, question, options, correctIndex, explanation };
+        })
+        .filter((x: TranslateInputItem | null): x is TranslateInputItem => x !== null);
+
+      if (sanitizedInput.length === 0) {
+        res.status(400).json({ error: 'No valid questions provided for translation.' });
+        return;
+      }
+
+      const langRule =
+        targetLanguage === 'en'
+          ? 'TARGET LANGUAGE: STRICT ENGLISH ONLY. Translate EVERY question, ALL 4 options, and EVERY explanation into clear, natural, accurate English. Do NOT include ANY Bengali (বাংলা) characters anywhere in the output. Keep numbers in standard English digits (0-9).'
+          : 'TARGET LANGUAGE: STRICT NATURAL BENGALI (বাংলা script). Translate EVERY question, ALL 4 options, and EVERY explanation into clear, natural Bengali. Keep standard technical acronyms/shortcuts (CPU, RAM, ROM, SMPS, BIOS, MS Excel, VLOOKUP, Ctrl+C, PDF, etc.) in English only where natural inside Bengali text.';
+
+      const prompt = [
+        langRule,
+        'CRITICAL RULES:',
+        '1. Return a JSON array with the EXACT same length and EXACT same "id" values as the input.',
+        '2. Keep EVERY question with EXACTLY 4 options in the EXACT same index order (0, 1, 2, 3) so the provided correctIndex remains 100% accurate.',
+        '3. Write a concise, accurate 1–2 sentence "explanation" explaining WHY options[correctIndex] is the right answer in the target language (if the source explanation is only a bare answer, write a helpful short reason).',
+        '4. Preserve logical/math/riddle meaning faithfully (do NOT change numbers, clues, or answers).',
+        '',
+        'INPUT QUESTIONS JSON:',
+        JSON.stringify(sanitizedInput),
+      ].join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction:
+          'You are an accurate bilingual (English ↔ Bengali) exam translator for a computer training institute. Return ONLY a valid JSON array matching the provided schema, keeping exact IDs and option order.',
+        generation_config: {
+          thinking_level: 'low',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: TRANSLATE_MCQ_SCHEMA,
+        },
+        store: false,
+      });
+
+      const rawText = extractInteractionText(
+        interaction as {
+          output_text?: string;
+          steps?: Array<{
+            type?: string;
+            content?: Array<{ type?: string; text?: string }>;
+          }>;
+        }
+      );
+      if (!rawText) {
+        res.status(502).json({ error: 'Empty translation response from Gemini API.' });
+        return;
+      }
+
+      const parsed = parseJsonArraySafely(rawText);
+      if (!Array.isArray(parsed)) {
+        res.status(502).json({ error: 'Invalid translation JSON format.' });
+        return;
+      }
+
+      const inputIds = new Set(sanitizedInput.map((i) => i.id));
+      const translations: Array<{
+        id: string;
+        question: string;
+        options: [string, string, string, string];
+        explanation: string;
+      }> = [];
+
+      parsed.forEach((raw) => {
+        if (!raw || typeof raw !== 'object') return;
+        const item = raw as Record<string, unknown>;
+        const id = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!inputIds.has(id)) return;
+        const question = typeof item.question === 'string' ? item.question.trim() : '';
+        const optsRaw = Array.isArray(item.options) ? item.options : [];
+        const options = optsRaw
+          .slice(0, 4)
+          .map((o) => (typeof o === 'string' ? o.trim() : String(o ?? '').trim()));
+        const explanation =
+          typeof item.explanation === 'string' ? item.explanation.trim() : '';
+        if (!question || options.length !== 4 || options.some((o) => !o)) return;
+
+        // Enforce strict target language script integrity
+        if (targetLanguage === 'en') {
+          if (
+            BENGALI_CHAR_REGEX.test(question) ||
+            options.some((o) => BENGALI_CHAR_REGEX.test(o)) ||
+            BENGALI_CHAR_REGEX.test(explanation)
+          ) {
+            return;
+          }
+        } else {
+          if (
+            !BENGALI_CHAR_REGEX.test(question) ||
+            (explanation && !BENGALI_CHAR_REGEX.test(explanation))
+          ) {
+            return;
+          }
+        }
+
+        const matchedSource = sanitizedInput.find((s) => s.id === id);
+        const safeIdx = matchedSource ? matchedSource.correctIndex : 0;
+        const fallbackExp =
+          targetLanguage === 'bn'
+            ? `সঠিক উত্তর: ${options[safeIdx]}।`
+            : `Correct answer: ${options[safeIdx]}.`;
+
+        translations.push({
+          id,
+          question: question.slice(0, targetLanguage === 'bn' ? 980 : 780),
+          options: [
+            options[0].slice(0, 240),
+            options[1].slice(0, 240),
+            options[2].slice(0, 240),
+            options[3].slice(0, 240),
+          ],
+          explanation: (explanation || fallbackExp).slice(
+            0,
+            targetLanguage === 'bn' ? 1480 : 1180
+          ),
+        });
+      });
+
+      res.json({ translations, targetLanguage });
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to translate MCQ questions.';
       res.status(500).json({ error: message });
     }
   });

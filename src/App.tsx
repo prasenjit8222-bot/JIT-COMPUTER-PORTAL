@@ -37,6 +37,7 @@ import {
   deleteQuestionFromCloud,
   deleteSpendFromCloud,
   deleteStudentFromCloud,
+  mergeCustomQuestionFieldsInCloud,
   pushFullDataToCloud,
   saveCourseToCloud,
   saveCustomQuestionsBatchToCloud,
@@ -54,6 +55,7 @@ import { StudentPortal } from './components/StudentPortal';
 import { AdminPortal } from './components/AdminPortal';
 import { StudentFormPayload } from './components/admin/AdminStudentsSection';
 import { ToastContainer } from './components/ToastContainer';
+import { TranslatedQuestionPatch } from './services/quizService';
 
 function fireCloud(promise: Promise<unknown>): void {
   void promise.catch(() => {
@@ -831,6 +833,25 @@ export default function App() {
     addToast('info', 'Custom Question Deleted', 'Removed from cloud question bank.');
   };
 
+  const handleCacheTranslatedQuestions = useCallback(
+    (patches: TranslatedQuestionPatch[]) => {
+      if (!patches.length) return;
+      hasMutatedRef.current = true;
+      const patchById = new Map(patches.map((p) => [p.id, p.patch]));
+      setData((prev) => ({
+        ...prev,
+        customQuestions: (prev.customQuestions || []).map((cq) => {
+          const patch = patchById.get(cq.id);
+          return patch ? { ...cq, ...patch } : cq;
+        }),
+      }));
+      patches.forEach(({ id, patch }) => {
+        fireCloud(mergeCustomQuestionFieldsInCloud(id, patch));
+      });
+    },
+    []
+  );
+
   const handleToggleGlobalMandatoryLock = (enabled: boolean, label: string) => {
     hasMutatedRef.current = true;
     const triggerStamp = enabled ? new Date().toISOString() : undefined;
@@ -1140,6 +1161,7 @@ export default function App() {
           }}
           onSubmitExam={handleSubmitExam}
           onRecordSeenQuestions={handleRecordSeenQuestions}
+          onCacheTranslatedQuestions={handleCacheTranslatedQuestions}
           onRecordAwardDownload={handleRecordAwardDownload}
           onToggleSyllabusModule={handleToggleSyllabusModule}
           onNotify={addToast}

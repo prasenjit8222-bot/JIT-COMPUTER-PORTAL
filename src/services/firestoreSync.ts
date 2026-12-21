@@ -147,6 +147,32 @@ export async function deleteCustomQuestionFromCloud(
   }
 }
 
+export async function mergeCustomQuestionFieldsInCloud(
+  questionId: string,
+  patch: Partial<
+    Pick<
+      CustomQuestion,
+      | 'questionEn'
+      | 'optionsEn'
+      | 'explanationEn'
+      | 'questionBn'
+      | 'optionsBn'
+      | 'explanationBn'
+    >
+  >
+): Promise<void> {
+  const path = `${COLLECTIONS.customQuestions}/${questionId}`;
+  try {
+    await setDoc(
+      doc(db, COLLECTIONS.customQuestions, questionId),
+      stripUndefined(patch),
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function saveIncomeToCloud(entry: ProfitLossIncomeEntry): Promise<void> {
   const path = `${COLLECTIONS.incomeEntries}/${entry.id}`;
   try {
