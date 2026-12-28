@@ -114,9 +114,11 @@ export interface Student {
   admissionFeePaidDate?: string; // YYYY-MM-DD
   monthlyFee: number; // For 'Regular': Unified Monthly / Advance Fee in ₹
   paidMonths: string[]; // Array of YYYY-MM keys marked Paid
+  additionalPaidMonths?: string[]; // Optional individually ticked months strictly beyond paidUpTo
   trackedMonths?: string[]; // Manually managed month chips (YYYY-MM) for Regular students
   paidMonthDates?: Record<string, string>; // Optional paid date per month key
-  paidUpToMonth?: string; // YYYY-MM — auto-marks joining month through this month as PAID (Regular students)
+  paidUpTo?: string; // Canonical YYYY-MM last paid month (auto-fills joinMonth through paidUpTo)
+  paidUpToMonth?: string; // Legacy alias kept in sync with paidUpTo (YYYY-MM)
   syncOnlyCurrentMonthToPnL?: boolean; // Defaults to true — avoids flooding P&L with old historical months
   approvalStatus: ApprovalStatus;
   courseStatus: CourseStatus; // Active | Inactive | Completed
@@ -131,8 +133,11 @@ export interface Student {
   examPoints: number;
   examHistory: ExamSubmission[];
   mandatoryExamDue: boolean;
+  examLockActive?: boolean; // Explicit lock flag persisted on submit/admin toggle
   mandatoryExamLabel?: string;
   lastQuarterlyExamDate?: string; // YYYY-MM-DD
+  lastMandatoryExamDate?: string; // ISO timestamp of most recent mandatory exam submission
+  nextMandatoryExamDate?: string; // ISO timestamp (+3 months from lastMandatoryExamDate)
   mandatoryExamClearedGlobalAt?: string; // ISO timestamp/date matching globalMandatoryExamTriggeredAt
   seenQuizHashes?: string[]; // Per-student hashes of previously asked quiz questions (anti-repeat)
   seenQuizSnippets?: string[]; // Recent question snippets sent to generator to prevent repeats

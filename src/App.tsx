@@ -14,7 +14,9 @@ import {
   ToastMessage,
 } from './types';
 import {
+  addThreeMonthsISO,
   BackupStats,
+  buildCanonicalRegularPaymentFields,
   calculateStudentPaymentSummary,
   clearDeletedStudentIds,
   generateNextCertificateNo,
@@ -38,6 +40,7 @@ import {
   deleteSpendFromCloud,
   deleteStudentFromCloud,
   mergeCustomQuestionFieldsInCloud,
+  mergeStudentFieldsInCloud,
   pushFullDataToCloud,
   saveCourseToCloud,
   saveCustomQuestionsBatchToCloud,
@@ -70,6 +73,8 @@ export default function App() {
   const allowEmptySaveRef = useRef(false);
   const allowEmptyCustomRef = useRef(false);
   const hasMutatedRef = useRef(false);
+  // Protects freshly saved student updates from being reverted by an older in-flight snapshot
+  const pendingStudentWritesRef = useRef<Map<string, Student>>(new Map());
   const [session, setSession] = useState<AuthSession>({ role: 'guest' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -99,7 +104,16 @@ export default function App() {
         if (filteredCloud.length === 0 && dataRef.current.students.length > 0 && !allowEmptySaveRef.current) {
           return;
         }
-        const sorted = filteredCloud.sort((a, b) => b.id.localeCompare(a.id));
+        const mergedWithPending = filteredCloud.map((cloudSt) => {
+          const pending = pendingStudentWritesRef.current.get(cloudSt.id);
+          return pending || cloudSt;
+        });
+        pendingStudentWritesRef.current.forEach((pendingSt, id) => {
+          if (!mergedWithPending.some((s) => s.id === id)) {
+            mergedWithPending.push(pendingSt);
+          }
+        });
+        const sorted = mergedWithPending.sort((a, b) => b.id.localeCompare(a.id));
         if (sorted.length > 0) {
           hasMutatedRef.current = true;
         }
@@ -277,12 +291,19 @@ export default function App() {
           ).slice(0, 500)
       : existing.seenQuestionIds;
 
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextMandatoryIso = addThreeMonthsISO(now);
+
     const updatedStudent: Student = {
       ...existing,
       examPoints: existing.examPoints + submission.score,
       examHistory: [submission, ...existing.examHistory],
       mandatoryExamDue: unlockMandatory ? false : existing.mandatoryExamDue,
+      examLockActive: unlockMandatory ? false : existing.examLockActive,
       lastQuarterlyExamDate: unlockMandatory ? submission.submittedAt : existing.lastQuarterlyExamDate,
+      lastMandatoryExamDate: unlockMandatory ? nowIso : existing.lastMandatoryExamDate,
+      nextMandatoryExamDate: unlockMandatory ? nextMandatoryIso : existing.nextMandatoryExamDate,
       mandatoryExamClearedGlobalAt: unlockMandatory
         ? currentData.globalMandatoryExamTriggeredAt
         : existing.mandatoryExamClearedGlobalAt,
@@ -302,11 +323,49 @@ export default function App() {
       ],
     };
 
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
-    }));
-    fireCloud(saveStudentToCloud(updatedStudent));
+    const nextData: AppData = {
+      ...currentData,
+      students: currentData.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    };
+    dataRef.current = nextData;
+    pendingStudentWritesRef.current.set(studentId, updatedStudent);
+    saveAppData(nextData);
+    setData(nextData);
+
+    const cloudPatch: Partial<Student> = {
+      examPoints: updatedStudent.examPoints,
+      examHistory: updatedStudent.examHistory,
+      notifications: updatedStudent.notifications,
+      ...(mergedHashes ? { seenQuizHashes: mergedHashes } : {}),
+      ...(mergedSnippets ? { seenQuizSnippets: mergedSnippets } : {}),
+      ...(mergedSeenIds ? { seenQuestionIds: mergedSeenIds } : {}),
+      ...(unlockMandatory
+        ? {
+            mandatoryExamDue: false,
+            examLockActive: false,
+            lastQuarterlyExamDate: submission.submittedAt,
+            lastMandatoryExamDate: nowIso,
+            nextMandatoryExamDate: nextMandatoryIso,
+            ...(currentData.globalMandatoryExamTriggeredAt
+              ? { mandatoryExamClearedGlobalAt: currentData.globalMandatoryExamTriggeredAt }
+              : {}),
+          }
+        : {}),
+    };
+
+    void mergeStudentFieldsInCloud(studentId, cloudPatch)
+      .then(() => {
+        pendingStudentWritesRef.current.delete(studentId);
+      })
+      .catch((err) => {
+        pendingStudentWritesRef.current.delete(studentId);
+        console.error('Failed to persist exam submission to Firestore:', err);
+        addToast(
+          'error',
+          'Cloud Sync Warning',
+          'Exam saved on this device, but cloud sync failed. Please check your connection and try again.'
+        );
+      });
   };
 
   const handleRecordAwardDownload = (studentId: string, awardKey: string) => {
@@ -417,6 +476,15 @@ export default function App() {
           ? payload.certificateNo || existing.certificateNo || generateNextCertificateNo(currentData.students)
           : payload.certificateNo || existing.certificateNo;
 
+      const canonicalRegular =
+        payload.studentType === 'Regular'
+          ? buildCanonicalRegularPaymentFields(
+              payload.admissionDate,
+              payload.paidUpTo ?? payload.paidUpToMonth,
+              payload.additionalPaidMonths
+            )
+          : null;
+
       const updated: Student = {
         ...existing,
         name: payload.name,
@@ -435,14 +503,21 @@ export default function App() {
             ? payload.admissionFeePaidDate || existing.admissionFeePaidDate || today
             : undefined,
         monthlyFee: payload.studentType === 'Regular' ? payload.monthlyFee : 0,
-        paidMonths:
-          payload.studentType === 'Regular' ? [...payload.paidMonths].sort() : [],
+        paidMonths: canonicalRegular ? canonicalRegular.paidMonths : [],
+        additionalPaidMonths: canonicalRegular ? canonicalRegular.additionalPaidMonths : [],
         trackedMonths:
-          payload.studentType === 'Regular' ? [...payload.trackedMonths].sort() : [],
+          payload.studentType === 'Regular'
+            ? Array.from(
+                new Set([
+                  ...payload.trackedMonths,
+                  ...(canonicalRegular ? canonicalRegular.additionalPaidMonths : []),
+                ])
+              ).sort()
+            : [],
         paidMonthDates:
           payload.studentType === 'Regular' ? payload.paidMonthDates || {} : {},
-        paidUpToMonth:
-          payload.studentType === 'Regular' ? payload.paidUpToMonth : undefined,
+        paidUpTo: canonicalRegular ? canonicalRegular.paidUpTo : undefined,
+        paidUpToMonth: canonicalRegular ? canonicalRegular.paidUpToMonth : undefined,
         syncOnlyCurrentMonthToPnL:
           payload.studentType === 'Regular' ? payload.syncOnlyCurrentMonthToPnL !== false : true,
         feeHistory: payload.studentType === 'Course' ? payload.feeHistory : [],
@@ -479,15 +554,40 @@ export default function App() {
       const summary = calculateStudentPaymentSummary(updated);
       updated.feeStatus = summary.dueCount === 0 ? 'Paid' : 'Due';
 
+      const fieldsToDelete: Array<keyof Student> = [];
+      if (!updated.paidUpTo) fieldsToDelete.push('paidUpTo');
+      if (!updated.paidUpToMonth) fieldsToDelete.push('paidUpToMonth');
+      if (!updated.admissionFeePaidDate) fieldsToDelete.push('admissionFeePaidDate');
+      if (!updated.inactiveFromMonth) fieldsToDelete.push('inactiveFromMonth');
+      if (!updated.completionDate) fieldsToDelete.push('completionDate');
+
       const prevIncome = currentData.incomeEntries;
       const nextIncome = syncStudentIncomeEntries(prevIncome, updated);
-
-      setData((prev) => ({
-        ...prev,
-        students: prev.students.map((st) => (st.id === updated.id ? updated : st)),
+      const nextData: AppData = {
+        ...currentData,
+        students: currentData.students.map((st) => (st.id === updated.id ? updated : st)),
         incomeEntries: nextIncome,
-      }));
-      fireCloud(saveStudentToCloud(updated));
+      };
+
+      // Update React state, ref, and localStorage synchronously so Card & Summary flip immediately
+      dataRef.current = nextData;
+      pendingStudentWritesRef.current.set(updated.id, updated);
+      saveAppData(nextData);
+      setData(nextData);
+
+      void saveStudentToCloud(updated, fieldsToDelete)
+        .then(() => {
+          pendingStudentWritesRef.current.delete(updated.id);
+        })
+        .catch((err) => {
+          pendingStudentWritesRef.current.delete(updated.id);
+          console.error('Failed to save student to Firestore:', err);
+          addToast(
+            'error',
+            `Cloud Sync Failed — ${payload.name}`,
+            'Updated on this device, but Firebase Firestore rejected the save. Please retry.'
+          );
+        });
       fireCloud(syncStudentIncomeDeltaToCloud(updated.id, prevIncome, nextIncome));
 
       addToast(
@@ -495,7 +595,9 @@ export default function App() {
         `Updated ${payload.name}`,
         payload.courseStatus === 'Completed' && resolvedCertNo
           ? `Certificate saved & issued (${resolvedCertNo}).`
-          : 'Student record & Profit/Loss ledger synced.'
+          : updated.paidUpTo
+            ? `Paid up to ${updated.paidUpTo} (${summary.dueCount} Due) · synced.`
+            : 'Student record & Profit/Loss ledger synced.'
       );
       return;
     }
@@ -505,6 +607,15 @@ export default function App() {
       payload.courseStatus === 'Completed'
         ? payload.certificateNo || generateNextCertificateNo(currentData.students)
         : payload.certificateNo;
+    const canonicalNewRegular =
+      payload.studentType === 'Regular'
+        ? buildCanonicalRegularPaymentFields(
+            payload.admissionDate,
+            payload.paidUpTo ?? payload.paidUpToMonth,
+            payload.additionalPaidMonths
+          )
+        : null;
+
     const newStudent: Student = {
       id: `stu-${Date.now()}`,
       rollId,
@@ -524,11 +635,12 @@ export default function App() {
           ? payload.admissionFeePaidDate || today
           : undefined,
       monthlyFee: payload.studentType === 'Regular' ? payload.monthlyFee : 0,
-      paidMonths: payload.studentType === 'Regular' ? [...payload.paidMonths].sort() : [],
+      paidMonths: canonicalNewRegular ? canonicalNewRegular.paidMonths : [],
+      additionalPaidMonths: canonicalNewRegular ? canonicalNewRegular.additionalPaidMonths : [],
       trackedMonths: payload.studentType === 'Regular' ? [...payload.trackedMonths].sort() : [],
       paidMonthDates: payload.studentType === 'Regular' ? payload.paidMonthDates || {} : {},
-      paidUpToMonth:
-        payload.studentType === 'Regular' ? payload.paidUpToMonth : undefined,
+      paidUpTo: canonicalNewRegular ? canonicalNewRegular.paidUpTo : undefined,
+      paidUpToMonth: canonicalNewRegular ? canonicalNewRegular.paidUpToMonth : undefined,
       syncOnlyCurrentMonthToPnL:
         payload.studentType === 'Regular' ? payload.syncOnlyCurrentMonthToPnL !== false : true,
       approvalStatus: 'Approved',
@@ -560,13 +672,29 @@ export default function App() {
 
     const prevIncome = currentData.incomeEntries;
     const nextIncome = syncStudentIncomeEntries(prevIncome, newStudent);
-
-    setData((prev) => ({
-      ...prev,
-      students: [newStudent, ...prev.students],
+    const nextData: AppData = {
+      ...currentData,
+      students: [newStudent, ...currentData.students],
       incomeEntries: nextIncome,
-    }));
-    fireCloud(saveStudentToCloud(newStudent));
+    };
+
+    dataRef.current = nextData;
+    pendingStudentWritesRef.current.set(newStudent.id, newStudent);
+    saveAppData(nextData);
+    setData(nextData);
+    void saveStudentToCloud(newStudent)
+      .then(() => {
+        pendingStudentWritesRef.current.delete(newStudent.id);
+      })
+      .catch((err) => {
+        pendingStudentWritesRef.current.delete(newStudent.id);
+        console.error('Failed to add student to Firestore:', err);
+        addToast(
+          'error',
+          `Cloud Sync Failed — ${payload.name}`,
+          'Saved locally, but Firebase Firestore rejected the save.'
+        );
+      });
     fireCloud(syncStudentIncomeDeltaToCloud(newStudent.id, prevIncome, nextIncome));
 
     addToast(
@@ -856,14 +984,21 @@ export default function App() {
     hasMutatedRef.current = true;
     const triggerStamp = enabled ? new Date().toISOString() : undefined;
     const currentData = dataRef.current;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextDueIso = addThreeMonthsISO(now);
     const updatedStudents: Student[] = [];
     const nextStudents = currentData.students.map((st) => {
       if (st.approvalStatus !== 'Approved' || st.courseStatus !== 'Active') return st;
       const nextSt: Student = {
         ...st,
         mandatoryExamDue: enabled,
+        examLockActive: enabled,
         mandatoryExamLabel: enabled ? label : st.mandatoryExamLabel,
         lastQuarterlyExamDate: enabled ? st.lastQuarterlyExamDate : getTodayISO(),
+        lastMandatoryExamDate: enabled ? st.lastMandatoryExamDate : nowIso,
+        nextMandatoryExamDate: enabled ? st.nextMandatoryExamDate : nextDueIso,
+        mandatoryExamClearedGlobalAt: enabled ? undefined : triggerStamp,
       };
       updatedStudents.push(nextSt);
       return nextSt;
@@ -913,7 +1048,9 @@ export default function App() {
         const nextSt: Student = {
           ...st,
           mandatoryExamDue: true,
+          examLockActive: true,
           mandatoryExamLabel: label,
+          mandatoryExamClearedGlobalAt: undefined,
         };
         updatedStudents.push(nextSt);
         return nextSt;
@@ -942,23 +1079,41 @@ export default function App() {
     if (!target) return;
     hasMutatedRef.current = true;
 
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextDueIso = addThreeMonthsISO(now);
     const updatedStudent: Student = {
       ...target,
       mandatoryExamDue: lock,
+      examLockActive: lock,
       mandatoryExamLabel: lock
         ? label || currentData.globalMandatoryExamLabel
         : target.mandatoryExamLabel,
       lastQuarterlyExamDate: lock ? target.lastQuarterlyExamDate : getTodayISO(),
+      lastMandatoryExamDate: lock ? target.lastMandatoryExamDate : nowIso,
+      nextMandatoryExamDate: lock ? target.nextMandatoryExamDate : nextDueIso,
       mandatoryExamClearedGlobalAt: lock
         ? undefined
         : currentData.globalMandatoryExamTriggeredAt,
     };
 
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
-    }));
-    fireCloud(saveStudentToCloud(updatedStudent));
+    const nextData: AppData = {
+      ...currentData,
+      students: currentData.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    };
+    dataRef.current = nextData;
+    pendingStudentWritesRef.current.set(studentId, updatedStudent);
+    saveAppData(nextData);
+    setData(nextData);
+    void saveStudentToCloud(updatedStudent, lock ? ['mandatoryExamClearedGlobalAt'] : undefined)
+      .then(() => {
+        pendingStudentWritesRef.current.delete(studentId);
+      })
+      .catch((err) => {
+        pendingStudentWritesRef.current.delete(studentId);
+        console.error('Failed to update exam lock in Firestore:', err);
+        addToast('error', 'Cloud Sync Failed', 'Could not update exam lock in Firestore.');
+      });
 
     addToast(
       lock ? 'warning' : 'success',

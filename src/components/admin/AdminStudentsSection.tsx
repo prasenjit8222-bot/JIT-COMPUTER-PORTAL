@@ -25,6 +25,7 @@ import {
 import { AppData, CourseStatus, FeePayment, Student, StudentType } from '../../types';
 import {
   BackupStats,
+  buildCanonicalRegularPaymentFields,
   calculateCourseFeeSummary,
   calculateStudentPaymentSummary,
   canonicalPhone,
@@ -33,13 +34,13 @@ import {
   formatMonthKey,
   formatReadableDate,
   generateNextCertificateNo,
+  getAdditionalPaidMonths,
   getAdmissionMonthKey,
   getDueMonths,
   getEffectivePaidUpToMonth,
   getLastCompletedMonthKey,
   getMonthKey,
   getMonthSequence,
-  getMonthsBetween,
   getShortGradeFromPoints,
   getTodayISO,
   isRegularStudentPaidForMonth,
@@ -62,8 +63,10 @@ export interface StudentFormPayload {
   admissionFeePaidDate?: string;
   monthlyFee: number;
   paidMonths: string[];
+  additionalPaidMonths?: string[];
   trackedMonths: string[];
   paidMonthDates?: Record<string, string>;
+  paidUpTo?: string;
   paidUpToMonth?: string;
   syncOnlyCurrentMonthToPnL?: boolean;
   feeHistory: FeePayment[];
@@ -125,6 +128,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   const [admissionFeePaidDate, setAdmissionFeePaidDate] = useState<string | undefined>(undefined);
   const [monthlyFee, setMonthlyFee] = useState('');
   const [paidMonths, setPaidMonths] = useState<string[]>([]);
+  const [additionalPaidMonths, setAdditionalPaidMonths] = useState<string[]>([]);
   const [trackedMonths, setTrackedMonths] = useState<string[]>([]);
   const [paidMonthDates, setPaidMonthDates] = useState<Record<string, string>>({});
   const [pickerMonth, setPickerMonth] = useState<string>(
@@ -286,18 +290,15 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   const selectedPaidUpToKey =
     paidUpToYearVal && paidUpToMonthVal ? `${paidUpToYearVal}-${paidUpToMonthVal}` : undefined;
 
-  const effectiveFormPaidUpTo = useMemo(
-    () =>
-      getEffectivePaidUpToMonth({
-        studentType: 'Regular',
-        paidUpToMonth: selectedPaidUpToKey,
-        paidMonths,
-      }),
-    [selectedPaidUpToKey, paidMonths]
-  );
+  // Authoritative single source of truth inside the modal: never let stale paidMonths override selectedPaidUpToKey
+  const effectiveFormPaidUpTo = selectedPaidUpToKey;
 
   const formDuePreview = useMemo(() => {
-    const admissionKey = getAdmissionMonthKey(joiningDate);
+    const canonical = buildCanonicalRegularPaymentFields(
+      joiningDate,
+      effectiveFormPaidUpTo,
+      additionalPaidMonths
+    );
     const previewStudent: Student = {
       id: editingId || 'preview',
       rollId: 'preview',
@@ -311,8 +312,10 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       totalCourseFee: 0,
       admissionFeePaid,
       monthlyFee: Math.max(0, Number(monthlyFee) || 0),
-      paidMonths,
-      paidUpToMonth: effectiveFormPaidUpTo,
+      paidMonths: canonical.paidMonths,
+      additionalPaidMonths: canonical.additionalPaidMonths,
+      paidUpTo: canonical.paidUpTo,
+      paidUpToMonth: canonical.paidUpToMonth,
       approvalStatus: 'Approved',
       courseStatus: status,
       inactiveFromMonth:
@@ -328,13 +331,9 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       notifications: [],
     };
     const dueKeys = getDueMonths(previewStudent);
-    const paidList =
-      effectiveFormPaidUpTo && effectiveFormPaidUpTo >= admissionKey
-        ? getMonthsBetween(admissionKey, effectiveFormPaidUpTo)
-        : [];
     const feeVal = Math.max(0, Number(monthlyFee) || 0);
     return {
-      paidCount: paidList.length,
+      paidCount: canonical.paidMonths.length,
       dueCount: dueKeys.length,
       dueLabels: dueKeys.map(formatMonthKey),
       dueAmount: dueKeys.length * feeVal,
@@ -349,7 +348,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     joiningDate,
     admissionFeePaid,
     monthlyFee,
-    paidMonths,
+    additionalPaidMonths,
     effectiveFormPaidUpTo,
     status,
   ]);
@@ -376,6 +375,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     setAdmissionFeePaidDate(undefined);
     setMonthlyFee('');
     setPaidMonths([]);
+    setAdditionalPaidMonths([]);
     setTrackedMonths([nowMonthKey]);
     setPaidMonthDates({});
     setPickerMonth(String(new Date().getMonth() + 1).padStart(2, '0'));
@@ -423,11 +423,16 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
     setStudentType(isRegular ? 'Regular' : 'Course');
 
     // Regular fee state
+    const resolvedPaidUpTo = isRegular ? getEffectivePaidUpToMonth(student) : undefined;
+    const resolvedAdditional = isRegular ? getAdditionalPaidMonths(student) : [];
     setAdmissionFeePaid(Boolean(student.admissionFeePaid));
     setAdmissionFeePaidDate(student.admissionFeePaidDate);
     setMonthlyFee(student.monthlyFee ? String(student.monthlyFee) : '');
     setPaidMonths(existingPaid);
-    setTrackedMonths(existingTracked);
+    setAdditionalPaidMonths(resolvedAdditional);
+    setTrackedMonths(
+      Array.from(new Set([...existingTracked, ...resolvedAdditional])).sort()
+    );
     setPaidMonthDates(student.paidMonthDates ? { ...student.paidMonthDates } : {});
     setPickerMonth(String(new Date().getMonth() + 1).padStart(2, '0'));
     setPickerYear(
@@ -435,8 +440,8 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
         ? String(new Date().getFullYear())
         : '2026'
     );
-    if (student.paidUpToMonth && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)) {
-      const [y, m] = student.paidUpToMonth.split('-');
+    if (resolvedPaidUpTo && /^\d{4}-\d{2}$/.test(resolvedPaidUpTo)) {
+      const [y, m] = resolvedPaidUpTo.split('-');
       setPaidUpToYearVal(y);
       setPaidUpToMonthVal(m);
     } else {
@@ -550,23 +555,33 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   };
 
   const togglePaidMonth = (key: string) => {
+    const joinMonth = getAdmissionMonthKey(joiningDate);
+    const inPaidUpToRange = Boolean(
+      effectiveFormPaidUpTo && key <= effectiveFormPaidUpTo && key >= joinMonth
+    );
     const isCurrentlyChecked =
-      paidMonths.includes(key) ||
-      Boolean(effectiveFormPaidUpTo && key <= effectiveFormPaidUpTo && key >= getAdmissionMonthKey(joiningDate));
+      additionalPaidMonths.includes(key) || inPaidUpToRange;
 
-    if (isCurrentlyChecked && paidMonths.includes(key)) {
-      const nextPaid = paidMonths.filter((k) => k !== key);
-      setPaidMonths(nextPaid);
+    if (isCurrentlyChecked) {
+      setAdditionalPaidMonths((prev) => prev.filter((k) => k !== key));
+      setPaidMonths((prev) => prev.filter((k) => k !== key));
       setPaidMonthDates((d) => {
         const next = { ...d };
         delete next[key];
         return next;
       });
-      if (selectedPaidUpToKey === key) {
-        const remainingMax = nextPaid.length > 0 ? nextPaid.slice().sort().pop() : undefined;
-        if (remainingMax) {
-          setPaidUpToYearVal(remainingMax.slice(0, 4));
-          setPaidUpToMonthVal(remainingMax.slice(5, 7));
+      if (effectiveFormPaidUpTo === key) {
+        // Stepping back Paid Up To cleanly by 1 month (or clearing if at/before joinMonth)
+        if (key > joinMonth) {
+          const [yStr, mStr] = key.split('-');
+          let y = parseInt(yStr, 10);
+          let m = parseInt(mStr, 10) - 1;
+          if (m < 1) {
+            m = 12;
+            y -= 1;
+          }
+          setPaidUpToYearVal(String(y));
+          setPaidUpToMonthVal(String(m).padStart(2, '0'));
         } else {
           setPaidUpToYearVal('');
           setPaidUpToMonthVal('');
@@ -575,16 +590,15 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
       return;
     }
 
-    // Ticking a month treats it as `paidUpTo` (auto-filling joinMonth -> paidUpTo)
-    const joinMonth = getAdmissionMonthKey(joiningDate);
-    const nextPaidUpTo =
-      !selectedPaidUpToKey || key > selectedPaidUpToKey ? key : selectedPaidUpToKey;
-    const rangeKeys =
-      nextPaidUpTo >= joinMonth ? getMonthsBetween(joinMonth, nextPaidUpTo) : [key];
-
-    setPaidUpToYearVal(nextPaidUpTo.slice(0, 4));
-    setPaidUpToMonthVal(nextPaidUpTo.slice(5, 7));
-    setPaidMonths((prev) => Array.from(new Set([...prev, ...rangeKeys, key])).sort());
+    // Ticking a month marks it paid cleanly in additionalPaidMonths (or extends paidUpTo if no dropdown was chosen)
+    if (!effectiveFormPaidUpTo) {
+      setPaidUpToYearVal(key.slice(0, 4));
+      setPaidUpToMonthVal(key.slice(5, 7));
+      setAdditionalPaidMonths((prev) => prev.filter((k) => k !== key));
+    } else if (key > effectiveFormPaidUpTo) {
+      setAdditionalPaidMonths((prev) => Array.from(new Set([...prev, key])).sort());
+    }
+    setPaidMonths((prev) => Array.from(new Set([...prev, key])).sort());
     setPaidMonthDates((d) => ({ ...d, [key]: d[key] || getTodayISO() }));
   };
 
@@ -600,6 +614,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
   const handleRemoveTrackedMonth = (key: string) => {
     setTrackedMonths((prev) => prev.filter((k) => k !== key));
     setPaidMonths((prev) => prev.filter((k) => k !== key));
+    setAdditionalPaidMonths((prev) => prev.filter((k) => k !== key));
     setPaidMonthDates((d) => {
       const next = { ...d };
       delete next[key];
@@ -678,6 +693,15 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
         ? certificateNo.trim() || generateNextCertificateNo(data.students)
         : certificateNo.trim() || undefined;
 
+    const canonicalRegular =
+      studentType === 'Regular'
+        ? buildCanonicalRegularPaymentFields(
+            joiningDate,
+            effectiveFormPaidUpTo,
+            additionalPaidMonths
+          )
+        : null;
+
     onSaveStudent({
       id: editingId || undefined,
       name: cleanedName,
@@ -694,14 +718,20 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
           ? admissionFeePaidDate || joiningDate || getTodayISO()
           : undefined,
       monthlyFee: studentType === 'Regular' ? numericFee : 0,
-      paidMonths: studentType === 'Regular' ? paidMonths : [],
+      paidMonths: canonicalRegular ? canonicalRegular.paidMonths : [],
+      additionalPaidMonths: canonicalRegular ? canonicalRegular.additionalPaidMonths : [],
       trackedMonths:
         studentType === 'Regular'
-          ? Array.from(new Set([...trackedMonths, ...paidMonths])).sort()
+          ? Array.from(
+              new Set([
+                ...trackedMonths,
+                ...(canonicalRegular ? canonicalRegular.additionalPaidMonths : []),
+              ])
+            ).sort()
           : [],
       paidMonthDates: studentType === 'Regular' ? paidMonthDates : {},
-      paidUpToMonth:
-        studentType === 'Regular' && effectiveFormPaidUpTo ? effectiveFormPaidUpTo : undefined,
+      paidUpTo: canonicalRegular ? canonicalRegular.paidUpTo : undefined,
+      paidUpToMonth: canonicalRegular ? canonicalRegular.paidUpToMonth : undefined,
       syncOnlyCurrentMonthToPnL:
         studentType === 'Regular' ? syncOnlyCurrentMonthToPnL : true,
       feeHistory: studentType === 'Course' ? coursePayments : [],
@@ -1641,6 +1671,8 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                           onClick={() => {
                             setPaidUpToMonthVal('');
                             setPaidUpToYearVal('');
+                            setPaidMonths([]);
+                            setAdditionalPaidMonths([]);
                           }}
                           className="text-[11px] font-semibold text-red-600 hover:underline"
                         >
@@ -1655,8 +1687,18 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                         onChange={(e) => {
                           const nextM = e.target.value;
                           setPaidUpToMonthVal(nextM);
+                          const nextY = nextM && !paidUpToYearVal
+                            ? String(new Date().getFullYear())
+                            : paidUpToYearVal;
                           if (nextM && !paidUpToYearVal) {
-                            setPaidUpToYearVal(String(new Date().getFullYear()));
+                            setPaidUpToYearVal(nextY);
+                          }
+                          if (nextM && nextY) {
+                            const nextKey = `${nextY}-${nextM}`;
+                            setAdditionalPaidMonths((prev) => prev.filter((k) => k > nextKey));
+                          } else {
+                            setPaidMonths([]);
+                            setAdditionalPaidMonths([]);
                           }
                         }}
                         className="px-3 py-2 text-xs font-semibold border border-emerald-300 rounded-lg bg-white text-slate-800"
@@ -1671,7 +1713,14 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                       <select
                         aria-label="Fees paid up to year"
                         value={paidUpToYearVal}
-                        onChange={(e) => setPaidUpToYearVal(e.target.value)}
+                        onChange={(e) => {
+                          const nextY = e.target.value;
+                          setPaidUpToYearVal(nextY);
+                          if (nextY && paidUpToMonthVal) {
+                            const nextKey = `${nextY}-${paidUpToMonthVal}`;
+                            setAdditionalPaidMonths((prev) => prev.filter((k) => k > nextKey));
+                          }
+                        }}
                         className="px-3 py-2 text-xs font-mono-num font-semibold border border-emerald-300 rounded-lg bg-white text-slate-800"
                       >
                         <option value="">-- Year --</option>
@@ -1757,7 +1806,7 @@ export const AdminStudentsSection: React.FC<AdminStudentsSectionProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
                         {formMonths.map((m) => {
                           const checked =
-                            paidMonths.includes(m.key) ||
+                            additionalPaidMonths.includes(m.key) ||
                             Boolean(
                               effectiveFormPaidUpTo &&
                                 m.key >= getAdmissionMonthKey(joiningDate) &&

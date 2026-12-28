@@ -36,12 +36,13 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'rollId', 'name', 'phone', 'email', 'courseId', 'admissionDate',
           'studentType', 'admissionFee', 'totalCourseFee', 'admissionFeePaid',
-          'admissionFeePaidDate', 'monthlyFee', 'paidMonths', 'trackedMonths',
-          'paidMonthDates', 'paidUpToMonth', 'syncOnlyCurrentMonthToPnL',
+          'admissionFeePaidDate', 'monthlyFee', 'paidMonths', 'additionalPaidMonths', 'trackedMonths',
+          'paidMonthDates', 'paidUpTo', 'paidUpToMonth', 'syncOnlyCurrentMonthToPnL',
           'approvalStatus', 'courseStatus', 'inactiveFromMonth', 'completionDate', 'scheduledDays',
           'attendance', 'feeStatus', 'autoReminderEnabled', 'feeHistory',
-          'lastReminderSentAt', 'examPoints', 'examHistory', 'mandatoryExamDue',
-          'mandatoryExamLabel', 'lastQuarterlyExamDate', 'mandatoryExamClearedGlobalAt',
+          'lastReminderSentAt', 'examPoints', 'examHistory', 'mandatoryExamDue', 'examLockActive',
+          'mandatoryExamLabel', 'lastQuarterlyExamDate', 'lastMandatoryExamDate', 'nextMandatoryExamDate',
+          'mandatoryExamClearedGlobalAt',
           'photoDataUrl', 'certificateNo', 'certificateDuration', 'certificateGrade',
           'certificateIssuedYear', 'notifications', 'seenQuizHashes', 'seenQuizSnippets',
           'seenQuestionIds', 'completedSyllabusModules', 'awardDownloads'
@@ -62,8 +63,10 @@ service cloud.firestore {
         isOptString(data, 'admissionFeePaidDate', 20) &&
         isOptNumber(data, 'monthlyFee', 1000000) &&
         isOptList(data, 'paidMonths', 180) &&
+        isOptList(data, 'additionalPaidMonths', 180) &&
         isOptList(data, 'trackedMonths', 180) &&
         (!( 'paidMonthDates' in data ) || data.paidMonthDates is map) &&
+        isOptString(data, 'paidUpTo', 10) &&
         isOptString(data, 'paidUpToMonth', 10) &&
         isOptBool(data, 'syncOnlyCurrentMonthToPnL') &&
         isOptString(data, 'inactiveFromMonth', 10) &&
@@ -77,8 +80,11 @@ service cloud.firestore {
         isOptNumber(data, 'examPoints', 1000000) &&
         isOptList(data, 'examHistory', 200) &&
         isOptBool(data, 'mandatoryExamDue') &&
+        isOptBool(data, 'examLockActive') &&
         isOptString(data, 'mandatoryExamLabel', 200) &&
-        isOptString(data, 'lastQuarterlyExamDate', 20) &&
+        isOptString(data, 'lastQuarterlyExamDate', 40) &&
+        isOptString(data, 'lastMandatoryExamDate', 40) &&
+        isOptString(data, 'nextMandatoryExamDate', 40) &&
         isOptString(data, 'mandatoryExamClearedGlobalAt', 64) &&
         isOptString(data, 'photoDataUrl', 400000) &&
         isOptString(data, 'certificateNo', 64) &&

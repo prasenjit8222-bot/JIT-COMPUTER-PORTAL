@@ -62,10 +62,21 @@ export function normalizeStudent(raw: Student): Student {
     ];
   }
 
-  const paidUpToMonth =
-    typeof raw.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(raw.paidUpToMonth)
-      ? raw.paidUpToMonth
-      : undefined;
+  const rawPaidUpTo =
+    typeof raw.paidUpTo === 'string' && /^\d{4}-\d{2}$/.test(raw.paidUpTo)
+      ? raw.paidUpTo
+      : typeof raw.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(raw.paidUpToMonth)
+        ? raw.paidUpToMonth
+        : undefined;
+  const additionalPaidMonths = Array.isArray(raw.additionalPaidMonths)
+    ? Array.from(
+        new Set(
+          raw.additionalPaidMonths.filter(
+            (m) => typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)
+          )
+        )
+      ).sort()
+    : undefined;
   const syncOnlyCurrentMonthToPnL = raw.syncOnlyCurrentMonthToPnL !== false;
 
   return {
@@ -78,14 +89,26 @@ export function normalizeStudent(raw: Student): Student {
     admissionFeePaidDate: raw.admissionFeePaidDate,
     monthlyFee,
     paidMonths,
+    additionalPaidMonths,
     trackedMonths,
     paidMonthDates: raw.paidMonthDates && typeof raw.paidMonthDates === 'object' ? raw.paidMonthDates : {},
-    paidUpToMonth,
+    paidUpTo: rawPaidUpTo,
+    paidUpToMonth: rawPaidUpTo,
     syncOnlyCurrentMonthToPnL,
     courseStatus,
     inactiveFromMonth:
       typeof raw.inactiveFromMonth === 'string' && /^\d{4}-\d{2}$/.test(raw.inactiveFromMonth)
         ? raw.inactiveFromMonth
+        : undefined,
+    examLockActive:
+      typeof raw.examLockActive === 'boolean' ? raw.examLockActive : undefined,
+    lastMandatoryExamDate:
+      typeof raw.lastMandatoryExamDate === 'string' && raw.lastMandatoryExamDate.trim().length > 0
+        ? raw.lastMandatoryExamDate
+        : undefined,
+    nextMandatoryExamDate:
+      typeof raw.nextMandatoryExamDate === 'string' && raw.nextMandatoryExamDate.trim().length > 0
+        ? raw.nextMandatoryExamDate
         : undefined,
     scheduledDays: Array.isArray(raw.scheduledDays) ? raw.scheduledDays : [],
     attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
@@ -603,18 +626,21 @@ export function calculateCourseFeeSummary(student: Student): CourseFeeSummary {
 }
 
 /**
- * Returns the effective `paidUpTo` month (YYYY-MM) for a Regular student — the latest
- * month explicitly selected in `paidUpToMonth` OR ticked in `paidMonths`.
- * Every month from `joinMonth` through this month is treated as PAID.
+ * Returns the effective `paidUpTo` month (YYYY-MM) for a Regular student — single source of truth.
+ * Explicit `paidUpTo` (or legacy `paidUpToMonth`) ALWAYS wins so stale `paidMonths` can never override it.
+ * Falls back to the latest valid month in `paidMonths` ONLY if neither explicit field is present.
  */
 export function getEffectivePaidUpToMonth(
-  student: Pick<Student, 'studentType' | 'paidUpToMonth' | 'paidMonths'>
+  student: Pick<Student, 'studentType' | 'paidUpTo' | 'paidUpToMonth' | 'paidMonths'>
 ): string | undefined {
   if (student.studentType !== 'Regular') return undefined;
-  let latest: string | undefined;
-  if (typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)) {
-    latest = student.paidUpToMonth;
+  if (typeof student.paidUpTo === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpTo)) {
+    return student.paidUpTo;
   }
+  if (typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth)) {
+    return student.paidUpToMonth;
+  }
+  let latest: string | undefined;
   if (Array.isArray(student.paidMonths)) {
     student.paidMonths.forEach((m) => {
       if (typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)) {
@@ -623,6 +649,77 @@ export function getEffectivePaidUpToMonth(
     });
   }
   return latest;
+}
+
+/**
+ * Returns valid YYYY-MM extra paid months recorded beyond `paidUpTo` (deduplicated & sorted).
+ */
+export function getAdditionalPaidMonths(
+  student: Pick<Student, 'studentType' | 'additionalPaidMonths' | 'admissionDate' | 'paidUpTo' | 'paidUpToMonth' | 'paidMonths'>
+): string[] {
+  if (student.studentType !== 'Regular' || !Array.isArray(student.additionalPaidMonths)) {
+    return [];
+  }
+  const joinMonth = getAdmissionMonthKey(student.admissionDate);
+  const paidUpTo = getEffectivePaidUpToMonth(student);
+  return Array.from(
+    new Set(
+      student.additionalPaidMonths.filter(
+        (m) =>
+          typeof m === 'string' &&
+          /^\d{4}-\d{2}$/.test(m) &&
+          m >= joinMonth &&
+          (!paidUpTo || m > paidUpTo)
+      )
+    )
+  ).sort();
+}
+
+/**
+ * Canonical builder for saving a Regular student's paid state:
+ * - Auto-fills `paidMonths` with EVERY month from `joinMonth` through `paidUpTo` inclusive
+ *   plus any valid `additionalPaidMonths` strictly beyond `paidUpTo`.
+ * - Keeps `paidUpTo` and legacy `paidUpToMonth` 100% identical.
+ */
+export function buildCanonicalRegularPaymentFields(
+  admissionDate: string,
+  paidUpToInput?: string,
+  additionalInput?: string[]
+): {
+  paidUpTo?: string;
+  paidUpToMonth?: string;
+  paidMonths: string[];
+  additionalPaidMonths: string[];
+} {
+  const joinMonth = getAdmissionMonthKey(admissionDate);
+  const cleanPaidUpTo =
+    typeof paidUpToInput === 'string' && /^\d{4}-\d{2}$/.test(paidUpToInput)
+      ? paidUpToInput
+      : undefined;
+  const cleanAdditional = Array.isArray(additionalInput)
+    ? Array.from(
+        new Set(
+          additionalInput.filter(
+            (m) =>
+              typeof m === 'string' &&
+              /^\d{4}-\d{2}$/.test(m) &&
+              m >= joinMonth &&
+              (!cleanPaidUpTo || m > cleanPaidUpTo)
+          )
+        )
+      ).sort()
+    : [];
+  const rangeMonths =
+    cleanPaidUpTo && cleanPaidUpTo >= joinMonth
+      ? getMonthsBetween(joinMonth, cleanPaidUpTo)
+      : [];
+  const mergedPaidMonths = Array.from(new Set([...rangeMonths, ...cleanAdditional])).sort();
+  return {
+    paidUpTo: cleanPaidUpTo,
+    paidUpToMonth: cleanPaidUpTo,
+    paidMonths: mergedPaidMonths,
+    additionalPaidMonths: cleanAdditional,
+  };
 }
 
 /**
@@ -655,7 +752,7 @@ export function getStatusChangeMonth(student: Student): string | undefined {
 /**
  * Exact completed-month due calculation for a Regular student.
  * A month M is counted as Due / Unpaid if and only if:
- *   paidUpTo < M <= lastCompletedMonth (and M >= joinMonth)
+ *   paidUpTo < M <= lastCompletedMonth (and M >= joinMonth) AND M is not in additionalPaidMonths.
  * Never includes today's ongoing month.
  * Respects `statusChangeMonth` (`inactiveFromMonth` / `completionDate`) cutoff for Inactive/Completed students.
  */
@@ -686,13 +783,14 @@ export function getDueMonths(student: Student, today: Date = new Date()): string
 
   if (startDueMonth > endDueMonth) return [];
 
-  return getMonthsBetween(startDueMonth, endDueMonth);
+  const additionalSet = new Set(getAdditionalPaidMonths(student));
+  return getMonthsBetween(startDueMonth, endDueMonth).filter((m) => !additionalSet.has(m));
 }
 
 /**
  * Strict month-by-month eligibility check for a Regular student.
- * Auto-fills the full paid range `joinMonth <= monthKey <= effectivePaidUpTo`.
- * Returns true if and only if monthKey is valid YYYY-MM, >= joinMonth, and <= effectivePaidUpTo.
+ * Auto-fills the full paid range `joinMonth <= monthKey <= effectivePaidUpTo`
+ * plus any explicitly ticked `additionalPaidMonths` (>= joinMonth).
  * Never uses today's date, save timestamp, or admissionFeePaid ("Adv Paid") flag.
  */
 export function isRegularStudentPaidForMonth(student: Student, monthKey: string): boolean {
@@ -704,6 +802,13 @@ export function isRegularStudentPaidForMonth(student: Student, monthKey: string)
 
   const paidUpTo = getEffectivePaidUpToMonth(student);
   if (paidUpTo && monthKey <= paidUpTo) {
+    return true;
+  }
+
+  if (
+    Array.isArray(student.additionalPaidMonths) &&
+    student.additionalPaidMonths.includes(monthKey)
+  ) {
     return true;
   }
 
@@ -775,6 +880,7 @@ export function calculateMonthlyLedger(data: AppData, monthKey: string): Monthly
         const recordedDate = student.paidMonthDates?.[monthKey] || `${monthKey}-01`;
         const entryDate = recordedDate.startsWith(monthKey) ? recordedDate : `${monthKey}-01`;
         const sourceKey = `stu:${student.id}:month:${monthKey}`;
+        const effectivePaidUpTo = getEffectivePaidUpToMonth(student);
         incomeEntries.push({
           id: `inc-${sourceKey}`,
           sourceKey,
@@ -785,8 +891,8 @@ export function calculateMonthlyLedger(data: AppData, monthKey: string): Monthly
           amount: monthlyFee,
           monthKey,
           date: entryDate,
-          note: student.paidUpToMonth
-            ? `Paid up to ${formatMonthKey(student.paidUpToMonth)}`
+          note: effectivePaidUpTo
+            ? `Paid up to ${formatMonthKey(effectivePaidUpTo)}`
             : `Marked Paid for ${formatMonthKey(monthKey)}`,
           isAutoSynced: true,
         });
@@ -873,23 +979,27 @@ export function calculateStudentPaymentSummary(
   const paidUpToMonthRaw = getEffectivePaidUpToMonth(student);
   const joinMonth = getAdmissionMonthKey(student.admissionDate);
   const hasExplicitPaidUpTo =
-    typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth);
+    (typeof student.paidUpTo === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpTo)) ||
+    (typeof student.paidUpToMonth === 'string' && /^\d{4}-\d{2}$/.test(student.paidUpToMonth));
   const paidUpToMonth =
     paidUpToMonthRaw && (paidUpToMonthRaw >= joinMonth || hasExplicitPaidUpTo)
       ? paidUpToMonthRaw
       : undefined;
+  const additionalPaid = getAdditionalPaidMonths(student);
   const extraKeys = [
     ...(Array.isArray(student.paidMonths) ? student.paidMonths : []),
     ...(Array.isArray(student.trackedMonths) ? student.trackedMonths : []),
+    ...additionalPaid,
     ...(paidUpToMonth ? [paidUpToMonth] : []),
   ];
   const allMonths = getMonthSequence(student.admissionDate, extraKeys, 0);
 
-  // Auto-fill paid range: EVERY month from joinMonth through effective paidUpTo is PAID
-  const paidMonthKeys =
+  // Auto-fill paid range: EVERY month from joinMonth through effective paidUpTo + additionalPaidMonths
+  const rangePaidKeys =
     paidUpToMonth && paidUpToMonth >= joinMonth
       ? getMonthsBetween(joinMonth, paidUpToMonth)
       : [];
+  const paidMonthKeys = Array.from(new Set([...rangePaidKeys, ...additionalPaid])).sort();
   const paidMonthLabels = paidMonthKeys.map(formatMonthKey);
 
   // Exact completed-month due logic: paidUpTo < M <= lastCompletedMonth (never ongoing month)
@@ -959,13 +1069,36 @@ export function calculateAttendancePercentage(student: Student): number {
   return Math.round((present / student.attendance.length) * 100);
 }
 
+const THREE_MONTHS_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * Safely parses either a YYYY-MM-DD date string or a full ISO timestamp to epoch ms.
+ */
+export function parseFlexibleDateMs(dateStr?: string): number | null {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const trimmed = dateStr.trim();
+  if (!trimmed) return null;
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? new Date(`${trimmed}T00:00:00`)
+    : new Date(trimmed);
+  const ms = parsed.getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * Computes an ISO timestamp exactly 3 calendar months after the provided date.
+ */
+export function addThreeMonthsISO(baseDate: Date = new Date()): string {
+  const next = new Date(baseDate.getTime());
+  next.setMonth(next.getMonth() + 3);
+  return next.toISOString();
+}
+
 /**
  * Checks whether an Active Approved student is locked by the 3-month mandatory exam policy.
  * Never locks Inactive, Completed, or Pending/Rejected students.
- * Triggers when:
- * 1) Global Mandatory Exam Lock is ON and the student has not cleared that global trigger, OR
- * 2) Admin explicitly flagged mandatoryExamDue for this student, OR
- * 3) 90+ days have elapsed since Date of Joining / last quarterly exam.
+ * Never re-locks a student whose lastMandatoryExamDate / lastQuarterlyExamDate is within the last 3 months
+ * (or whose nextMandatoryExamDate is in the future), unless an Admin explicitly re-triggers a lock afterwards.
  */
 export function isStudentLockedByMandatoryExam(
   student: Student,
@@ -975,20 +1108,58 @@ export function isStudentLockedByMandatoryExam(
   if (student.approvalStatus !== 'Approved' || student.courseStatus !== 'Active') {
     return false;
   }
-  if (
-    globalLockEnabled &&
-    (!globalTriggeredAt || student.mandatoryExamClearedGlobalAt !== globalTriggeredAt)
-  ) {
+
+  const now = Date.now();
+  const candidateMs: number[] = [];
+  const lastMandMs = parseFlexibleDateMs(student.lastMandatoryExamDate);
+  if (lastMandMs !== null) candidateMs.push(lastMandMs);
+  const lastQMs = parseFlexibleDateMs(student.lastQuarterlyExamDate);
+  if (lastQMs !== null) candidateMs.push(lastQMs);
+  if (Array.isArray(student.examHistory)) {
+    student.examHistory.forEach((sub) => {
+      if (sub && sub.isMandatoryQuarterly) {
+        const subMs = parseFlexibleDateMs(sub.submittedAt);
+        if (subMs !== null) candidateMs.push(subMs);
+      }
+    });
+  }
+  const latestMandatoryMs = candidateMs.length > 0 ? Math.max(...candidateMs) : null;
+  const completedWithin3Months =
+    latestMandatoryMs !== null && now - latestMandatoryMs < THREE_MONTHS_MS;
+  const nextDueMs = parseFlexibleDateMs(student.nextMandatoryExamDate);
+  const nextDueInFuture = nextDueMs !== null && nextDueMs > now;
+
+  // 1. Global Mandatory Lock (only locks if student has not cleared this trigger)
+  if (globalLockEnabled) {
+    const triggerMs = parseFlexibleDateMs(globalTriggeredAt);
+    const clearedByStamp =
+      Boolean(globalTriggeredAt) &&
+      student.mandatoryExamClearedGlobalAt === globalTriggeredAt;
+    const clearedAfterTrigger =
+      triggerMs !== null && latestMandatoryMs !== null && latestMandatoryMs >= triggerMs;
+    const clearedWithoutTrigger =
+      !globalTriggeredAt &&
+      student.examLockActive === false &&
+      (completedWithin3Months || nextDueInFuture);
+    if (!clearedByStamp && !clearedAfterTrigger && !clearedWithoutTrigger) {
+      return true;
+    }
+  }
+
+  // 2. Explicit per-student Admin lock flag
+  if (student.mandatoryExamDue && student.examLockActive !== false) {
     return true;
   }
-  if (student.mandatoryExamDue) {
-    return true;
+
+  // 3. Student explicitly unlocked for the next 3 months after submitting
+  if (nextDueInFuture || completedWithin3Months) {
+    return false;
   }
-  const referenceDateStr = student.lastQuarterlyExamDate || student.admissionDate;
-  const refDate = new Date(`${referenceDateStr}T00:00:00`);
-  if (Number.isNaN(refDate.getTime())) return false;
-  const diffDays = Math.floor((Date.now() - refDate.getTime()) / (1000 * 60 * 60 * 24));
-  return diffDays >= 90;
+
+  // 4. Fallback 90-day check from admissionDate
+  const admMs = parseFlexibleDateMs(student.admissionDate);
+  if (admMs === null) return false;
+  return now - admMs >= THREE_MONTHS_MS;
 }
 
 /**
@@ -1122,12 +1293,14 @@ export function syncStudentIncomeEntries(
     if (monthlyAmount > 0) {
       const admissionKey = getAdmissionMonthKey(student.admissionDate);
       const effectivePaidUpTo = getEffectivePaidUpToMonth(student);
-      const uniquePaidMonths =
+      const rangeMonths =
         effectivePaidUpTo && effectivePaidUpTo >= admissionKey
-          ? getMonthsBetween(admissionKey, effectivePaidUpTo).filter((mKey) =>
-              isStudentActiveInMonth(student, mKey)
-            )
+          ? getMonthsBetween(admissionKey, effectivePaidUpTo)
           : [];
+      const additionalPaid = getAdditionalPaidMonths(student);
+      const uniquePaidMonths = Array.from(new Set([...rangeMonths, ...additionalPaid]))
+        .sort()
+        .filter((mKey) => isStudentActiveInMonth(student, mKey));
       uniquePaidMonths.forEach((mKey) => {
         const sourceKey = `stu:${student.id}:month:${mKey}`;
         const rawDate = student.paidMonthDates?.[mKey] || `${mKey}-01`;

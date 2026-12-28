@@ -238,22 +238,47 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   );
 
   const nextMandatoryDueInfo = useMemo(() => {
-    const refStr = student.lastQuarterlyExamDate || student.admissionDate;
-    const refDate = new Date(`${refStr}T00:00:00`);
-    if (Number.isNaN(refDate.getTime())) return null;
-    const dueDate = new Date(refDate.getTime() + 90 * 24 * 60 * 60 * 1000);
+    const parseToDate = (str?: string): Date | null => {
+      if (!str || typeof str !== 'string') return null;
+      const trimmed = str.trim();
+      if (!trimmed) return null;
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+        ? new Date(`${trimmed}T00:00:00`)
+        : new Date(trimmed);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+
+    const lastDateStr = student.lastMandatoryExamDate || student.lastQuarterlyExamDate;
+    const explicitNext = parseToDate(student.nextMandatoryExamDate);
+    let dueDate: Date | null = explicitNext;
+
+    if (!dueDate) {
+      const refDate = parseToDate(lastDateStr || student.admissionDate);
+      if (!refDate) return null;
+      dueDate = new Date(refDate.getTime() + 90 * 24 * 60 * 60 * 1000);
+    }
+
     const diffDays = Math.ceil((dueDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
     const y = dueDate.getFullYear();
     const m = String(dueDate.getMonth() + 1).padStart(2, '0');
     const d = String(dueDate.getDate()).padStart(2, '0');
+
+    const lastParsed = parseToDate(lastDateStr);
+    const lastIsoDate = lastParsed
+      ? `${lastParsed.getFullYear()}-${String(lastParsed.getMonth() + 1).padStart(2, '0')}-${String(lastParsed.getDate()).padStart(2, '0')}`
+      : null;
+
     return {
       dueDateLabel: formatReadableDate(`${y}-${m}-${d}`),
       daysLeft: Math.max(0, diffDays),
-      lastExamDate: student.lastQuarterlyExamDate
-        ? formatReadableDate(student.lastQuarterlyExamDate)
-        : null,
+      lastExamDate: lastIsoDate ? formatReadableDate(lastIsoDate) : null,
     };
-  }, [student.lastQuarterlyExamDate, student.admissionDate]);
+  }, [
+    student.nextMandatoryExamDate,
+    student.lastMandatoryExamDate,
+    student.lastQuarterlyExamDate,
+    student.admissionDate,
+  ]);
 
   const startExam = async (isMandatory: boolean) => {
     if (isGeneratingQuiz) return;
@@ -642,7 +667,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         {/* 3-Month Mandatory Exam Lock Screen */}
-        {isMandatoryLocked && !examInProgress ? (
+        {isMandatoryLocked && !examInProgress && !lastResult?.unlockedDashboard ? (
           <div className="bg-white border border-amber-200 rounded-2xl p-6 sm:p-10 max-w-2xl mx-auto shadow-xs">
             <div className="w-14 h-14 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mb-6">
               <Lock className="w-7 h-7" />

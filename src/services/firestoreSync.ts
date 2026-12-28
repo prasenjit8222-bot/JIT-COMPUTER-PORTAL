@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDocs,
   limit,
@@ -38,13 +39,19 @@ const MAX_LIST_LIMIT = 500;
  * Firestore rejects document fields whose value is `undefined`.
  * Recursively removes `undefined` keys while preserving primitives, arrays, and nested maps.
  */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefined(item)) as unknown as T;
   }
-  if (value !== null && typeof value === 'object') {
+  if (isPlainObject(value)) {
     const cleaned: Record<string, unknown> = {};
-    Object.entries(value as Record<string, unknown>).forEach(([k, v]) => {
+    Object.entries(value).forEach(([k, v]) => {
       if (v !== undefined) {
         cleaned[k] = stripUndefined(v);
       }
@@ -61,10 +68,42 @@ export interface InstituteSettingsDoc {
   globalMandatoryExamTriggeredAt?: string;
 }
 
-export async function saveStudentToCloud(student: Student): Promise<void> {
+export async function saveStudentToCloud(
+  student: Student,
+  fieldsToDelete?: Array<keyof Student>
+): Promise<void> {
   const path = `${COLLECTIONS.students}/${student.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.students, student.id), stripUndefined(student));
+    const payload = stripUndefined(student) as unknown as Record<string, unknown>;
+    if (fieldsToDelete && fieldsToDelete.length > 0) {
+      fieldsToDelete.forEach((field) => {
+        if (!(field in payload)) {
+          payload[field as string] = deleteField();
+        }
+      });
+    }
+    await setDoc(doc(db, COLLECTIONS.students, student.id), payload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function mergeStudentFieldsInCloud(
+  studentId: string,
+  patch: Partial<Student>,
+  fieldsToDelete?: Array<keyof Student>
+): Promise<void> {
+  const path = `${COLLECTIONS.students}/${studentId}`;
+  try {
+    const payload = stripUndefined(patch) as unknown as Record<string, unknown>;
+    if (fieldsToDelete && fieldsToDelete.length > 0) {
+      fieldsToDelete.forEach((field) => {
+        if (!(field in payload)) {
+          payload[field as string] = deleteField();
+        }
+      });
+    }
+    await setDoc(doc(db, COLLECTIONS.students, studentId), payload, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
