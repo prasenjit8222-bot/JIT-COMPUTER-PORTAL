@@ -122,6 +122,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     setLoginError('');
+    setContactNumber('');
 
     if (found.approvalStatus === 'Pending' || found.approvalStatus === 'Rejected') {
       setStatusViewStudent(found);
@@ -220,7 +221,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleAdminVerificationSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleAdminVerificationSubmit} autoComplete="off" className="p-6 space-y-4">
           <div className="flex items-center gap-3 pb-3 border-b border-slate-100">
             <img
               src={INSTITUTE_LOGO_IMAGE}
@@ -247,8 +248,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </label>
             <input
               id="secret-admin-mobile-id"
+              name="jit_student_no_autofill"
               type="tel"
               inputMode="numeric"
+              autoComplete="new-password"
+              data-lpignore="true"
+              data-form-type="other"
               autoFocus
               required
               value={adminMobileId}
@@ -540,7 +545,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               {/* TAB 1: STUDENT LOGIN (Contact Number ONLY, No Password) */}
               {activeTab === 'student_login' && (
-                <form onSubmit={handleStudentLogin} className="space-y-5">
+                <form onSubmit={handleStudentLogin} autoComplete="off" className="space-y-5">
                   <div>
                     <h2 className="font-display text-xl font-bold text-[#0F172A]">Student Sign In</h2>
                     <p className="text-sm text-slate-600 mt-1">
@@ -557,8 +562,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </label>
                     <input
                       id="student-contact-number"
+                      name="jit_student_no_autofill"
                       type="tel"
                       inputMode="numeric"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-form-type="other"
                       value={contactNumber}
                       onChange={(e) => {
                         setContactNumber(e.target.value);

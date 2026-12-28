@@ -330,7 +330,9 @@ export async function saveMultipleStudentsToCloud(students: Student[]): Promise<
     for (let i = 0; i < students.length; i += 400) {
       const batch = writeBatch(db);
       students.slice(i, i + 400).forEach((student) => {
-        batch.set(doc(db, COLLECTIONS.students, student.id), stripUndefined(student));
+        batch.set(doc(db, COLLECTIONS.students, student.id), stripUndefined(student), {
+          merge: true,
+        });
       });
       await batch.commit();
     }

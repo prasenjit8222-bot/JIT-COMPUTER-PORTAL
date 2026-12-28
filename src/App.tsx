@@ -382,11 +382,14 @@ export default function App() {
       ...existing,
       awardDownloads: nextDownloads,
     };
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
-    }));
-    fireCloud(saveStudentToCloud(updatedStudent));
+    const nextData: AppData = {
+      ...currentData,
+      students: currentData.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    fireCloud(mergeStudentFieldsInCloud(studentId, { awardDownloads: nextDownloads }));
   };
 
   const handleRecordSeenQuestions = (
@@ -429,11 +432,20 @@ export default function App() {
       seenQuizSnippets: mergedSnippets,
       ...(mergedSeenIds ? { seenQuestionIds: mergedSeenIds } : {}),
     };
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
-    }));
-    fireCloud(saveStudentToCloud(updatedStudent));
+    const nextData: AppData = {
+      ...currentData,
+      students: currentData.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    fireCloud(
+      mergeStudentFieldsInCloud(studentId, {
+        seenQuizHashes: mergedHashes,
+        seenQuizSnippets: mergedSnippets,
+        ...(mergedSeenIds ? { seenQuestionIds: mergedSeenIds } : {}),
+      })
+    );
   };
 
   const handleToggleSyllabusModule = (studentId: string, moduleId: string) => {
@@ -452,11 +464,14 @@ export default function App() {
       ...existing,
       completedSyllabusModules: nextList,
     };
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
-    }));
-    fireCloud(saveStudentToCloud(updatedStudent));
+    const nextData: AppData = {
+      ...currentData,
+      students: currentData.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    fireCloud(mergeStudentFieldsInCloud(studentId, { completedSyllabusModules: nextList }));
   };
 
   // --- ADMIN STUDENT ACTIONS ---
