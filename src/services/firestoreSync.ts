@@ -47,7 +47,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
-    return value.map((item) => stripUndefined(item)) as unknown as T;
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefined(item)) as unknown as T;
   }
   if (isPlainObject(value)) {
     const cleaned: Record<string, unknown> = {};
@@ -72,9 +74,10 @@ export async function saveStudentToCloud(
   student: Student,
   fieldsToDelete?: Array<keyof Student>
 ): Promise<void> {
-  const path = `${COLLECTIONS.students}/${student.id}`;
+  const docId = String(student.id || '').trim();
+  const path = `${COLLECTIONS.students}/${docId}`;
   try {
-    const payload = stripUndefined(student) as unknown as Record<string, unknown>;
+    const payload = stripUndefined({ ...student, id: docId }) as unknown as Record<string, unknown>;
     if (fieldsToDelete && fieldsToDelete.length > 0) {
       fieldsToDelete.forEach((field) => {
         if (!(field in payload)) {
@@ -82,7 +85,7 @@ export async function saveStudentToCloud(
         }
       });
     }
-    await setDoc(doc(db, COLLECTIONS.students, student.id), payload, { merge: true });
+    await setDoc(doc(db, COLLECTIONS.students, docId), payload, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -121,7 +124,9 @@ export async function deleteStudentFromCloud(studentId: string): Promise<void> {
 export async function saveCourseToCloud(course: Course): Promise<void> {
   const path = `${COLLECTIONS.courses}/${course.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.courses, course.id), stripUndefined(course));
+    await setDoc(doc(db, COLLECTIONS.courses, course.id), stripUndefined(course), {
+      merge: true,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -139,7 +144,9 @@ export async function deleteCourseFromCloud(courseId: string): Promise<void> {
 export async function saveQuestionToCloud(question: ExamQuestion): Promise<void> {
   const path = `${COLLECTIONS.questions}/${question.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.questions, question.id), stripUndefined(question));
+    await setDoc(doc(db, COLLECTIONS.questions, question.id), stripUndefined(question), {
+      merge: true,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -165,7 +172,8 @@ export async function saveCustomQuestionsBatchToCloud(
       items.slice(i, i + 400).forEach((item) => {
         batch.set(
           doc(db, COLLECTIONS.customQuestions, item.id),
-          stripUndefined(item)
+          stripUndefined(item),
+          { merge: true }
         );
       });
       await batch.commit();
@@ -215,7 +223,9 @@ export async function mergeCustomQuestionFieldsInCloud(
 export async function saveIncomeToCloud(entry: ProfitLossIncomeEntry): Promise<void> {
   const path = `${COLLECTIONS.incomeEntries}/${entry.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.incomeEntries, entry.id), stripUndefined(entry));
+    await setDoc(doc(db, COLLECTIONS.incomeEntries, entry.id), stripUndefined(entry), {
+      merge: true,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -233,7 +243,9 @@ export async function deleteIncomeFromCloud(entryId: string): Promise<void> {
 export async function saveSpendToCloud(entry: SpendEntry): Promise<void> {
   const path = `${COLLECTIONS.spendEntries}/${entry.id}`;
   try {
-    await setDoc(doc(db, COLLECTIONS.spendEntries, entry.id), stripUndefined(entry));
+    await setDoc(doc(db, COLLECTIONS.spendEntries, entry.id), stripUndefined(entry), {
+      merge: true,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -253,7 +265,8 @@ export async function saveSettingsToCloud(settings: InstituteSettingsDoc): Promi
   try {
     await setDoc(
       doc(db, COLLECTIONS.settings, INSTITUTE_SETTINGS_DOC_ID),
-      stripUndefined(settings)
+      stripUndefined(settings),
+      { merge: true }
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -311,7 +324,7 @@ export async function syncStudentIncomeDeltaToCloud(
       ops.slice(i, i + 400).forEach((op) => {
         const ref = doc(db, COLLECTIONS.incomeEntries, op.type === 'set' ? op.entry.id : op.id);
         if (op.type === 'set') {
-          batch.set(ref, stripUndefined(op.entry));
+          batch.set(ref, stripUndefined(op.entry), { merge: true });
         } else {
           batch.delete(ref);
         }
@@ -350,7 +363,9 @@ export async function saveMultipleIncomeToCloud(
     for (let i = 0; i < entries.length; i += 400) {
       const batch = writeBatch(db);
       entries.slice(i, i + 400).forEach((entry) => {
-        batch.set(doc(db, COLLECTIONS.incomeEntries, entry.id), stripUndefined(entry));
+        batch.set(doc(db, COLLECTIONS.incomeEntries, entry.id), stripUndefined(entry), {
+          merge: true,
+        });
       });
       await batch.commit();
     }
@@ -366,7 +381,9 @@ export async function saveMultipleSpendToCloud(entries: SpendEntry[]): Promise<v
     for (let i = 0; i < entries.length; i += 400) {
       const batch = writeBatch(db);
       entries.slice(i, i + 400).forEach((entry) => {
-        batch.set(doc(db, COLLECTIONS.spendEntries, entry.id), stripUndefined(entry));
+        batch.set(doc(db, COLLECTIONS.spendEntries, entry.id), stripUndefined(entry), {
+          merge: true,
+        });
       });
       await batch.commit();
     }
@@ -411,7 +428,11 @@ export async function pushFullDataToCloud(fullData: AppData): Promise<void> {
     for (let i = 0; i < ops.length; i += 400) {
       const batch = writeBatch(db);
       ops.slice(i, i + 400).forEach((op) => {
-        batch.set(doc(db, op.col, op.id), stripUndefined(op.data));
+        batch.set(
+          doc(db, op.col, op.id),
+          stripUndefined(op.data) as Record<string, unknown>,
+          { merge: true }
+        );
       });
       await batch.commit();
     }
@@ -524,7 +545,10 @@ export function subscribeToInstituteData(callbacks: LiveSubscriptionCallbacks): 
     onSnapshot(
       query(collection(db, COLLECTIONS.students), limit(MAX_LIST_LIMIT)),
       (snapshot) => {
-        const items = snapshot.docs.map((d) => d.data() as Student);
+        const items = snapshot.docs.map((d) => ({
+          ...(d.data() as Student),
+          id: d.id,
+        }));
         callbacks.onStudents(items);
       },
       (err) => handleErr(OperationType.LIST, COLLECTIONS.students, err)

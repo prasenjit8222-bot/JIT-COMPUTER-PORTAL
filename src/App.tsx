@@ -53,6 +53,7 @@ import {
   subscribeToInstituteData,
   syncStudentIncomeDeltaToCloud,
 } from './services/firestoreSync';
+import { formatFirestoreErrorReason } from './firebase';
 import { AuthScreen } from './components/AuthScreen';
 import { StudentPortal } from './components/StudentPortal';
 import { AdminPortal } from './components/AdminPortal';
@@ -359,11 +360,12 @@ export default function App() {
       })
       .catch((err) => {
         pendingStudentWritesRef.current.delete(studentId);
-        console.error('Failed to persist exam submission to Firestore:', err);
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to persist exam submission to Firestore:', reason, err);
         addToast(
           'error',
           'Cloud Sync Warning',
-          'Exam saved on this device, but cloud sync failed. Please check your connection and try again.'
+          reason
         );
       });
   };
@@ -593,27 +595,27 @@ export default function App() {
       void saveStudentToCloud(updated, fieldsToDelete)
         .then(() => {
           pendingStudentWritesRef.current.delete(updated.id);
+          addToast(
+            'success',
+            `Updated ${payload.name}`,
+            payload.courseStatus === 'Completed' && resolvedCertNo
+              ? `Certificate saved & issued (${resolvedCertNo}).`
+              : updated.paidUpTo
+                ? `Paid up to ${updated.paidUpTo} (${summary.dueCount} Due) · synced.`
+                : 'Student record & Profit/Loss ledger synced.'
+          );
         })
         .catch((err) => {
           pendingStudentWritesRef.current.delete(updated.id);
-          console.error('Failed to save student to Firestore:', err);
+          const reason = formatFirestoreErrorReason(err);
+          console.error('Failed to save student to Firestore:', reason, err);
           addToast(
             'error',
             `Cloud Sync Failed — ${payload.name}`,
-            'Updated on this device, but Firebase Firestore rejected the save. Please retry.'
+            reason
           );
         });
       fireCloud(syncStudentIncomeDeltaToCloud(updated.id, prevIncome, nextIncome));
-
-      addToast(
-        'success',
-        `Updated ${payload.name}`,
-        payload.courseStatus === 'Completed' && resolvedCertNo
-          ? `Certificate saved & issued (${resolvedCertNo}).`
-          : updated.paidUpTo
-            ? `Paid up to ${updated.paidUpTo} (${summary.dueCount} Due) · synced.`
-            : 'Student record & Profit/Loss ledger synced.'
-      );
       return;
     }
 
@@ -700,25 +702,25 @@ export default function App() {
     void saveStudentToCloud(newStudent)
       .then(() => {
         pendingStudentWritesRef.current.delete(newStudent.id);
+        addToast(
+          'success',
+          `Added ${payload.name}`,
+          payload.courseStatus === 'Completed' && certNo
+            ? `Certificate auto-generated (${certNo}).`
+            : `Status: ${payload.courseStatus}. Student can now sign in with ${payload.phone}.`
+        );
       })
       .catch((err) => {
         pendingStudentWritesRef.current.delete(newStudent.id);
-        console.error('Failed to add student to Firestore:', err);
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to add student to Firestore:', reason, err);
         addToast(
           'error',
           `Cloud Sync Failed — ${payload.name}`,
-          'Saved locally, but Firebase Firestore rejected the save.'
+          reason
         );
       });
     fireCloud(syncStudentIncomeDeltaToCloud(newStudent.id, prevIncome, nextIncome));
-
-    addToast(
-      'success',
-      `Added ${payload.name}`,
-      payload.courseStatus === 'Completed' && certNo
-        ? `Certificate auto-generated (${certNo}).`
-        : `Status: ${payload.courseStatus}. Student can now sign in with ${payload.phone}.`
-    );
   };
 
   const handleSetStudentStatus = (studentId: string, status: CourseStatus) => {
@@ -760,21 +762,33 @@ export default function App() {
           : target.certificateIssuedYear,
     };
 
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => (st.id === studentId ? updatedStudent : st)),
-    }));
-    fireCloud(saveStudentToCloud(updatedStudent));
-
-    addToast(
-      status === 'Inactive' ? 'warning' : 'success',
-      `${target.name} marked ${status}`,
-      status === 'Inactive'
-        ? 'Portal access blocked with polite contact notice.'
-        : status === 'Completed'
-          ? `Certificate auto-issued (${nextCertNo}) and unlocked for student download.`
-          : 'Student dashboard access is active.'
-    );
+    const nextData: AppData = {
+      ...currentData,
+      students: currentData.students.map((st) => (st.id === studentId ? updatedStudent : st)),
+    };
+    dataRef.current = nextData;
+    pendingStudentWritesRef.current.set(studentId, updatedStudent);
+    saveAppData(nextData);
+    setData(nextData);
+    void saveStudentToCloud(updatedStudent)
+      .then(() => {
+        pendingStudentWritesRef.current.delete(studentId);
+        addToast(
+          status === 'Inactive' ? 'warning' : 'success',
+          `${target.name} marked ${status}`,
+          status === 'Inactive'
+            ? 'Portal access blocked with polite contact notice.'
+            : status === 'Completed'
+              ? `Certificate auto-issued (${nextCertNo}) and unlocked for student download.`
+              : 'Student dashboard access is active.'
+        );
+      })
+      .catch((err) => {
+        pendingStudentWritesRef.current.delete(studentId);
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to update student status in Firestore:', reason, err);
+        addToast('error', `Cloud Sync Failed — ${target.name}`, reason);
+      });
   };
 
   const handleDeleteStudent = (studentId: string) => {
@@ -790,20 +804,31 @@ export default function App() {
 
     // Immediately purge from all local caches + record tombstone so deleted student never reappears
     purgeStudentFromAllLocalCaches(studentId);
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.filter((s) => s.id !== studentId),
+    const nextData: AppData = {
+      ...currentData,
+      students: remaining,
       incomeEntries: nextIncome,
-    }));
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData, remaining.length === 0);
+    setData(nextData);
     // Immediately remove student from Firestore (unrelated manual expenses & Cyber Café income remain untouched)
-    fireCloud(deleteStudentFromCloud(studentId));
-    fireCloud(syncStudentIncomeDeltaToCloud(studentId, prevIncome, nextIncome));
-
-    addToast(
-      'info',
-      `Deleted ${target?.name || 'Student'}`,
-      'Permanently removed from Firebase Firestore and local storage.'
-    );
+    void Promise.all([
+      deleteStudentFromCloud(studentId),
+      syncStudentIncomeDeltaToCloud(studentId, prevIncome, nextIncome),
+    ])
+      .then(() => {
+        addToast(
+          'info',
+          `Deleted ${target?.name || 'Student'}`,
+          'Permanently removed from Firebase Firestore and local storage.'
+        );
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to delete student from Firestore:', reason, err);
+        addToast('error', `Cloud Delete Failed — ${target?.name || 'Student'}`, reason);
+      });
   };
 
   const handleRestoreBackup = (restoredData: AppData, stats: BackupStats) => {
@@ -812,14 +837,22 @@ export default function App() {
     if (restoredData.students.length === 0) {
       allowEmptySaveRef.current = true;
     }
+    dataRef.current = restoredData;
     setData(restoredData);
     saveAppData(restoredData, restoredData.students.length === 0);
-    fireCloud(pushFullDataToCloud(restoredData));
-    addToast(
-      'success',
-      'Backup Restored & Synced',
-      `Recovered ${stats.students} students, ${stats.incomeEntries} income entries, and ${stats.spendEntries} expenses.`
-    );
+    void pushFullDataToCloud(restoredData)
+      .then(() => {
+        addToast(
+          'success',
+          'Backup Restored & Synced',
+          `Recovered ${stats.students} students, ${stats.incomeEntries} income entries, and ${stats.spendEntries} expenses.`
+        );
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to restore backup to Firestore:', reason, err);
+        addToast('error', 'Cloud Restore Failed', reason);
+      });
   };
 
   const handleApproveStudent = (studentId: string) => {
@@ -848,52 +881,89 @@ export default function App() {
     const prevIncome = currentData.incomeEntries;
     const nextIncome = syncStudentIncomeEntries(prevIncome, approved);
 
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => (st.id === studentId ? approved : st)),
+    const nextData: AppData = {
+      ...currentData,
+      students: currentData.students.map((st) => (st.id === studentId ? approved : st)),
       incomeEntries: nextIncome,
-    }));
-    fireCloud(saveStudentToCloud(approved));
-    fireCloud(syncStudentIncomeDeltaToCloud(approved.id, prevIncome, nextIncome));
-
-    addToast(
-      'success',
-      `Approved ${target.name}`,
-      'Moved into Students Details as Active.'
-    );
+    };
+    dataRef.current = nextData;
+    pendingStudentWritesRef.current.set(studentId, approved);
+    saveAppData(nextData);
+    setData(nextData);
+    void Promise.all([
+      saveStudentToCloud(approved),
+      syncStudentIncomeDeltaToCloud(approved.id, prevIncome, nextIncome),
+    ])
+      .then(() => {
+        pendingStudentWritesRef.current.delete(studentId);
+        addToast(
+          'success',
+          `Approved ${target.name}`,
+          'Moved into Students Details as Active.'
+        );
+      })
+      .catch((err) => {
+        pendingStudentWritesRef.current.delete(studentId);
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to approve student in Firestore:', reason, err);
+        addToast('error', `Cloud Sync Failed — ${target.name}`, reason);
+      });
   };
 
   const handleRejectStudent = (studentId: string) => {
-    const target = dataRef.current.students.find((s) => s.id === studentId);
+    const currentData = dataRef.current;
+    const target = currentData.students.find((s) => s.id === studentId);
     if (!target) return;
     hasMutatedRef.current = true;
     const updated: Student = { ...target, approvalStatus: 'Rejected' };
 
-    setData((prev) => ({
-      ...prev,
-      students: prev.students.map((st) => (st.id === studentId ? updated : st)),
-    }));
-    fireCloud(saveStudentToCloud(updated));
-
-    addToast('warning', `Rejected ${target.name}`, 'Admission request marked Rejected.');
+    const nextData: AppData = {
+      ...currentData,
+      students: currentData.students.map((st) => (st.id === studentId ? updated : st)),
+    };
+    dataRef.current = nextData;
+    pendingStudentWritesRef.current.set(studentId, updated);
+    saveAppData(nextData);
+    setData(nextData);
+    void saveStudentToCloud(updated)
+      .then(() => {
+        pendingStudentWritesRef.current.delete(studentId);
+        addToast('warning', `Rejected ${target.name}`, 'Admission request marked Rejected.');
+      })
+      .catch((err) => {
+        pendingStudentWritesRef.current.delete(studentId);
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to reject student in Firestore:', reason, err);
+        addToast('error', `Cloud Sync Failed — ${target.name}`, reason);
+      });
   };
 
   // --- COURSES & EXAMS ACTIONS ---
   const handleSaveCourse = (course: Course, isEdit: boolean) => {
     hasMutatedRef.current = true;
-    setData((prev) => ({
-      ...prev,
+    const currentData = dataRef.current;
+    const nextData: AppData = {
+      ...currentData,
       courses: isEdit
-        ? prev.courses.map((c) => (c.id === course.id ? course : c))
-        : [...prev.courses, course],
-    }));
-    fireCloud(saveCourseToCloud(course));
-
-    addToast(
-      'success',
-      isEdit ? `Updated ${course.code}` : `Added Course ${course.code}`,
-      `${course.name} (${course.duration}) saved.`
-    );
+        ? currentData.courses.map((c) => (c.id === course.id ? course : c))
+        : [...currentData.courses, course],
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void saveCourseToCloud(course)
+      .then(() => {
+        addToast(
+          'success',
+          isEdit ? `Updated ${course.code}` : `Added Course ${course.code}`,
+          `${course.name} (${course.duration}) saved to cloud.`
+        );
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to save course to Firestore:', reason, err);
+        addToast('error', `Cloud Sync Failed — ${course.code}`, reason);
+      });
   };
 
   const handleDeleteCourse = (courseId: string) => {
@@ -905,75 +975,119 @@ export default function App() {
     }
     hasMutatedRef.current = true;
     const questionsToDelete = currentData.questions.filter((q) => q.courseId === courseId);
-    setData((prev) => ({
-      ...prev,
-      courses: prev.courses.filter((c) => c.id !== courseId),
-      questions: prev.questions.filter((q) => q.courseId !== courseId),
-    }));
-    fireCloud(deleteCourseFromCloud(courseId));
-    questionsToDelete.forEach((q) => fireCloud(deleteQuestionFromCloud(q.id)));
-
-    addToast('info', `Deleted ${target?.name || 'Course'}`, 'Removed from Courses Catalog.');
+    const nextData: AppData = {
+      ...currentData,
+      courses: currentData.courses.filter((c) => c.id !== courseId),
+      questions: currentData.questions.filter((q) => q.courseId !== courseId),
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void Promise.all([
+      deleteCourseFromCloud(courseId),
+      ...questionsToDelete.map((q) => deleteQuestionFromCloud(q.id)),
+    ])
+      .then(() => {
+        addToast('info', `Deleted ${target?.name || 'Course'}`, 'Removed from Courses Catalog.');
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to delete course from Firestore:', reason, err);
+        addToast('error', `Cloud Delete Failed — ${target?.name || 'Course'}`, reason);
+      });
   };
 
   const handleAddQuestion = (question: Omit<ExamQuestion, 'id'>) => {
     hasMutatedRef.current = true;
+    const currentData = dataRef.current;
     const newQ: ExamQuestion = { ...question, id: `q-${Date.now()}` };
-    setData((prev) => ({
-      ...prev,
-      questions: [...prev.questions, newQ],
-    }));
-    fireCloud(saveQuestionToCloud(newQ));
-
-    addToast('success', 'MCQ Question Added', 'Now live in student exams.');
+    const nextData: AppData = {
+      ...currentData,
+      questions: [...currentData.questions, newQ],
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void saveQuestionToCloud(newQ)
+      .then(() => {
+        addToast('success', 'MCQ Question Added', 'Now live in student exams.');
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to save MCQ question to Firestore:', reason, err);
+        addToast('error', 'Cloud Sync Failed — MCQ Question', reason);
+      });
   };
 
   const handleDeleteQuestion = (questionId: string) => {
     hasMutatedRef.current = true;
-    setData((prev) => ({
-      ...prev,
-      questions: prev.questions.filter((q) => q.id !== questionId),
-    }));
-    fireCloud(deleteQuestionFromCloud(questionId));
-
-    addToast('info', 'Question Removed', 'Deleted from MCQ bank.');
+    const currentData = dataRef.current;
+    const nextData: AppData = {
+      ...currentData,
+      questions: currentData.questions.filter((q) => q.id !== questionId),
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void deleteQuestionFromCloud(questionId)
+      .then(() => {
+        addToast('info', 'Question Removed', 'Deleted from MCQ bank.');
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to delete MCQ question from Firestore:', reason, err);
+        addToast('error', 'Cloud Delete Failed — MCQ Question', reason);
+      });
   };
 
   const handleSaveCustomQuestions = (items: CustomQuestion[]) => {
     if (items.length === 0) return;
     hasMutatedRef.current = true;
-    setData((prev) => {
-      const existingById = new Map((prev.customQuestions || []).map((q) => [q.id, q]));
-      items.forEach((item) => existingById.set(item.id, item));
-      const merged = Array.from(existingById.values()).sort((a, b) =>
-        (b.createdAt || '').localeCompare(a.createdAt || '')
-      );
-      return { ...prev, customQuestions: merged };
-    });
-    fireCloud(saveCustomQuestionsBatchToCloud(items));
-
-    addToast(
-      'success',
-      `Saved ${items.length} Custom MCQ${items.length === 1 ? '' : 's'}`,
-      'Permanently stored in Firebase Firestore and ready for student exams.'
+    const currentData = dataRef.current;
+    const existingById = new Map((currentData.customQuestions || []).map((q) => [q.id, q]));
+    items.forEach((item) => existingById.set(item.id, item));
+    const merged = Array.from(existingById.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
     );
+    const nextData: AppData = { ...currentData, customQuestions: merged };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void saveCustomQuestionsBatchToCloud(items)
+      .then(() => {
+        addToast(
+          'success',
+          `Saved ${items.length} Custom MCQ${items.length === 1 ? '' : 's'}`,
+          'Permanently stored in Firebase Firestore and ready for student exams.'
+        );
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to save custom MCQs to Firestore:', reason, err);
+        addToast('error', 'Cloud Sync Failed — Custom MCQs', reason);
+      });
   };
 
   const handleDeleteCustomQuestion = (questionId: string) => {
     hasMutatedRef.current = true;
-    const remaining = (dataRef.current.customQuestions || []).filter(
-      (q) => q.id !== questionId
-    );
+    const currentData = dataRef.current;
+    const remaining = (currentData.customQuestions || []).filter((q) => q.id !== questionId);
     if (remaining.length === 0) {
       allowEmptyCustomRef.current = true;
     }
-    setData((prev) => ({
-      ...prev,
-      customQuestions: (prev.customQuestions || []).filter((q) => q.id !== questionId),
-    }));
-    fireCloud(deleteCustomQuestionFromCloud(questionId));
-
-    addToast('info', 'Custom Question Deleted', 'Removed from cloud question bank.');
+    const nextData: AppData = { ...currentData, customQuestions: remaining };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void deleteCustomQuestionFromCloud(questionId)
+      .then(() => {
+        addToast('info', 'Custom Question Deleted', 'Removed from cloud question bank.');
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to delete custom MCQ from Firestore:', reason, err);
+        addToast('error', 'Cloud Delete Failed — Custom MCQ', reason);
+      });
   };
 
   const handleCacheTranslatedQuestions = useCallback(
@@ -1019,14 +1133,17 @@ export default function App() {
       return nextSt;
     });
 
-    setData((prev) => ({
-      ...prev,
+    const nextData: AppData = {
+      ...currentData,
       globalMandatoryExamLock: enabled,
       globalMandatoryExamLabel: label,
       globalMandatoryExamTriggeredAt: triggerStamp,
       students: nextStudents,
-    }));
-    fireCloud(
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void Promise.all([
       saveSettingsToCloud({
         certificateConfig: {
           ...currentData.certificateConfig,
@@ -1035,17 +1152,23 @@ export default function App() {
         globalMandatoryExamLock: enabled,
         globalMandatoryExamLabel: label,
         globalMandatoryExamTriggeredAt: triggerStamp,
+      }),
+      saveMultipleStudentsToCloud(updatedStudents),
+    ])
+      .then(() => {
+        addToast(
+          enabled ? 'warning' : 'success',
+          enabled ? 'Global Mandatory Exam Lock ON' : 'Global Mandatory Exam Lock OFF',
+          enabled
+            ? 'All Active students must complete the MCQ exam before viewing their dashboard.'
+            : 'Global lock disabled. Active students can access their portal normally.'
+        );
       })
-    );
-    fireCloud(saveMultipleStudentsToCloud(updatedStudents));
-
-    addToast(
-      enabled ? 'warning' : 'success',
-      enabled ? 'Global Mandatory Exam Lock ON' : 'Global Mandatory Exam Lock OFF',
-      enabled
-        ? 'All Active students must complete the MCQ exam before viewing their dashboard.'
-        : 'Global lock disabled. Active students can access their portal normally.'
-    );
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to update global mandatory exam lock in Firestore:', reason, err);
+        addToast('error', 'Cloud Sync Failed — Global Lock', reason);
+      });
   };
 
   const handleTriggerMandatoryExamForCourse = (courseId: string, label: string) => {
@@ -1073,19 +1196,32 @@ export default function App() {
       return st;
     });
 
-    setData((prev) => ({ ...prev, students: nextStudents }));
-    fireCloud(saveMultipleStudentsToCloud(updatedStudents));
-
+    const nextData: AppData = { ...currentData, students: nextStudents };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
     const affected = updatedStudents.length;
-    addToast(
-      affected > 0 ? 'success' : 'info',
-      affected > 0
-        ? `Locked ${affected} Active Student${affected === 1 ? '' : 's'}`
-        : 'No Active Students in Course',
-      affected > 0
-        ? `Mandatory exam assigned for ${course?.code || 'course'}.`
-        : `No Active students are currently enrolled in ${course?.name || 'this course'}.`
-    );
+    if (affected === 0) {
+      addToast(
+        'info',
+        'No Active Students in Course',
+        `No Active students are currently enrolled in ${course?.name || 'this course'}.`
+      );
+      return;
+    }
+    void saveMultipleStudentsToCloud(updatedStudents)
+      .then(() => {
+        addToast(
+          'success',
+          `Locked ${affected} Active Student${affected === 1 ? '' : 's'}`,
+          `Mandatory exam assigned for ${course?.code || 'course'}.`
+        );
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to assign course mandatory exam in Firestore:', reason, err);
+        addToast('error', 'Cloud Sync Failed — Course Exam Lock', reason);
+      });
   };
 
   const handleToggleStudentMandatoryLock = (studentId: string, lock: boolean, label?: string) => {
@@ -1123,20 +1259,20 @@ export default function App() {
     void saveStudentToCloud(updatedStudent, lock ? ['mandatoryExamClearedGlobalAt'] : undefined)
       .then(() => {
         pendingStudentWritesRef.current.delete(studentId);
+        addToast(
+          lock ? 'warning' : 'success',
+          lock ? `Mandatory Lock ON — ${target.name}` : `Lock Cleared — ${target.name}`,
+          lock
+            ? 'Student must complete their MCQ exam on next login.'
+            : 'Student dashboard unlocked.'
+        );
       })
       .catch((err) => {
         pendingStudentWritesRef.current.delete(studentId);
-        console.error('Failed to update exam lock in Firestore:', err);
-        addToast('error', 'Cloud Sync Failed', 'Could not update exam lock in Firestore.');
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to update exam lock in Firestore:', reason, err);
+        addToast('error', `Cloud Sync Failed — ${target.name}`, reason);
       });
-
-    addToast(
-      lock ? 'warning' : 'success',
-      lock ? `Mandatory Lock ON — ${target.name}` : `Lock Cleared — ${target.name}`,
-      lock
-        ? 'Student must complete their MCQ exam on next login.'
-        : 'Student dashboard unlocked.'
-    );
   };
 
   const handleUpdateCertificateConfig = (config: CertificateConfig) => {
@@ -1147,21 +1283,28 @@ export default function App() {
       templateMode: 'official_jit',
       customBackgroundDataUrl: undefined,
     };
-    setData((prev) => ({ ...prev, certificateConfig: cleanConfig }));
-    fireCloud(
-      saveSettingsToCloud({
-        certificateConfig: cleanConfig,
-        globalMandatoryExamLock: currentData.globalMandatoryExamLock,
-        globalMandatoryExamLabel: currentData.globalMandatoryExamLabel,
-        globalMandatoryExamTriggeredAt: currentData.globalMandatoryExamTriggeredAt,
+    const nextData: AppData = { ...currentData, certificateConfig: cleanConfig };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void saveSettingsToCloud({
+      certificateConfig: cleanConfig,
+      globalMandatoryExamLock: currentData.globalMandatoryExamLock,
+      globalMandatoryExamLabel: currentData.globalMandatoryExamLabel,
+      globalMandatoryExamTriggeredAt: currentData.globalMandatoryExamTriggeredAt,
+    })
+      .then(() => {
+        addToast(
+          'success',
+          'Certificate Template Saved',
+          'Updated template is now active for all certificate downloads.'
+        );
       })
-    );
-
-    addToast(
-      'success',
-      'Certificate Template Saved',
-      'Updated template is now active for all certificate downloads.'
-    );
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to save certificate config to Firestore:', reason, err);
+        addToast('error', 'Cloud Sync Failed — Certificate Config', reason);
+      });
   };
 
   // --- PROFIT & LOSS ACTIONS ---
@@ -1173,9 +1316,10 @@ export default function App() {
     note: string;
   }) => {
     hasMutatedRef.current = true;
+    const currentData = dataRef.current;
     const effectiveDate = payload.date || `${payload.monthKey}-01`;
     if (payload.id) {
-      const existing = dataRef.current.incomeEntries.find((e) => e.id === payload.id);
+      const existing = currentData.incomeEntries.find((e) => e.id === payload.id);
       if (!existing) return;
       const updatedEntry: ProfitLossIncomeEntry = {
         ...existing,
@@ -1187,14 +1331,28 @@ export default function App() {
         label: `Cyber Café Income (${payload.monthKey})`,
         isAutoSynced: false,
       };
-      setData((prev) => ({
-        ...prev,
-        incomeEntries: prev.incomeEntries.map((entry) =>
+      const nextData: AppData = {
+        ...currentData,
+        incomeEntries: currentData.incomeEntries.map((entry) =>
           entry.id === payload.id ? updatedEntry : entry
         ),
-      }));
-      fireCloud(saveIncomeToCloud(updatedEntry));
-      addToast('success', 'Cyber Café Income Updated', `Saved ₹${payload.amount.toLocaleString('en-IN')}.`);
+      };
+      dataRef.current = nextData;
+      saveAppData(nextData);
+      setData(nextData);
+      void saveIncomeToCloud(updatedEntry)
+        .then(() => {
+          addToast(
+            'success',
+            'Cyber Café Income Updated',
+            `Saved ₹${payload.amount.toLocaleString('en-IN')}.`
+          );
+        })
+        .catch((err) => {
+          const reason = formatFirestoreErrorReason(err);
+          console.error('Failed to update Cyber Café income in Firestore:', reason, err);
+          addToast('error', 'Cloud Sync Failed — Cyber Café Income', reason);
+        });
       return;
     }
 
@@ -1210,22 +1368,47 @@ export default function App() {
       note: payload.note || undefined,
       isAutoSynced: false,
     };
-    setData((prev) => ({
-      ...prev,
-      incomeEntries: [newEntry, ...prev.incomeEntries],
-    }));
-    fireCloud(saveIncomeToCloud(newEntry));
-    addToast('success', 'Cyber Café Income Added', `Recorded ₹${payload.amount.toLocaleString('en-IN')} for ${payload.monthKey}.`);
+    const nextData: AppData = {
+      ...currentData,
+      incomeEntries: [newEntry, ...currentData.incomeEntries],
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void saveIncomeToCloud(newEntry)
+      .then(() => {
+        addToast(
+          'success',
+          'Cyber Café Income Added',
+          `Recorded ₹${payload.amount.toLocaleString('en-IN')} for ${payload.monthKey}.`
+        );
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to add Cyber Café income to Firestore:', reason, err);
+        addToast('error', 'Cloud Sync Failed — Cyber Café Income', reason);
+      });
   };
 
   const handleDeleteIncomeEntry = (entryId: string) => {
     hasMutatedRef.current = true;
-    setData((prev) => ({
-      ...prev,
-      incomeEntries: prev.incomeEntries.filter((entry) => entry.id !== entryId),
-    }));
-    fireCloud(deleteIncomeFromCloud(entryId));
-    addToast('info', 'Income Entry Deleted', 'Removed from Profit & Loss ledger.');
+    const currentData = dataRef.current;
+    const nextData: AppData = {
+      ...currentData,
+      incomeEntries: currentData.incomeEntries.filter((entry) => entry.id !== entryId),
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void deleteIncomeFromCloud(entryId)
+      .then(() => {
+        addToast('info', 'Income Entry Deleted', 'Removed from Profit & Loss ledger.');
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to delete income entry from Firestore:', reason, err);
+        addToast('error', 'Cloud Delete Failed — Income Entry', reason);
+      });
   };
 
   const handleSaveSpendEntry = (payload: {
@@ -1236,9 +1419,10 @@ export default function App() {
     note: string;
   }) => {
     hasMutatedRef.current = true;
+    const currentData = dataRef.current;
     const monthKey = payload.date.slice(0, 7);
     if (payload.id) {
-      const existing = dataRef.current.spendEntries.find((e) => e.id === payload.id);
+      const existing = currentData.spendEntries.find((e) => e.id === payload.id);
       if (!existing) return;
       const updatedEntry: SpendEntry = {
         ...existing,
@@ -1248,14 +1432,28 @@ export default function App() {
         amount: payload.amount,
         note: payload.note || undefined,
       };
-      setData((prev) => ({
-        ...prev,
-        spendEntries: prev.spendEntries.map((entry) =>
+      const nextData: AppData = {
+        ...currentData,
+        spendEntries: currentData.spendEntries.map((entry) =>
           entry.id === payload.id ? updatedEntry : entry
         ),
-      }));
-      fireCloud(saveSpendToCloud(updatedEntry));
-      addToast('success', 'Expense Updated', `${payload.purpose} — ₹${payload.amount.toLocaleString('en-IN')}.`);
+      };
+      dataRef.current = nextData;
+      saveAppData(nextData);
+      setData(nextData);
+      void saveSpendToCloud(updatedEntry)
+        .then(() => {
+          addToast(
+            'success',
+            'Expense Updated',
+            `${payload.purpose} — ₹${payload.amount.toLocaleString('en-IN')}.`
+          );
+        })
+        .catch((err) => {
+          const reason = formatFirestoreErrorReason(err);
+          console.error('Failed to update expense in Firestore:', reason, err);
+          addToast('error', 'Cloud Sync Failed — Expense', reason);
+        });
       return;
     }
 
@@ -1267,22 +1465,47 @@ export default function App() {
       amount: payload.amount,
       note: payload.note || undefined,
     };
-    setData((prev) => ({
-      ...prev,
-      spendEntries: [newEntry, ...prev.spendEntries],
-    }));
-    fireCloud(saveSpendToCloud(newEntry));
-    addToast('success', 'Expense Recorded', `${payload.purpose} — ₹${payload.amount.toLocaleString('en-IN')}.`);
+    const nextData: AppData = {
+      ...currentData,
+      spendEntries: [newEntry, ...currentData.spendEntries],
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void saveSpendToCloud(newEntry)
+      .then(() => {
+        addToast(
+          'success',
+          'Expense Recorded',
+          `${payload.purpose} — ₹${payload.amount.toLocaleString('en-IN')}.`
+        );
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to add expense to Firestore:', reason, err);
+        addToast('error', 'Cloud Sync Failed — Expense', reason);
+      });
   };
 
   const handleDeleteSpendEntry = (spendId: string) => {
     hasMutatedRef.current = true;
-    setData((prev) => ({
-      ...prev,
-      spendEntries: prev.spendEntries.filter((entry) => entry.id !== spendId),
-    }));
-    fireCloud(deleteSpendFromCloud(spendId));
-    addToast('info', 'Expense Deleted', 'Removed from Profit & Loss ledger.');
+    const currentData = dataRef.current;
+    const nextData: AppData = {
+      ...currentData,
+      spendEntries: currentData.spendEntries.filter((entry) => entry.id !== spendId),
+    };
+    dataRef.current = nextData;
+    saveAppData(nextData);
+    setData(nextData);
+    void deleteSpendFromCloud(spendId)
+      .then(() => {
+        addToast('info', 'Expense Deleted', 'Removed from Profit & Loss ledger.');
+      })
+      .catch((err) => {
+        const reason = formatFirestoreErrorReason(err);
+        console.error('Failed to delete expense from Firestore:', reason, err);
+        addToast('error', 'Cloud Delete Failed — Expense', reason);
+      });
   };
 
   const activeStudent =

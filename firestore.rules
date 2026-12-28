@@ -200,42 +200,42 @@ service cloud.firestore {
     // and size validation guards every write against shadow or oversized payloads.
     match /students/{studentId} {
       allow get: if isValidId(studentId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 500;
       allow create, update: if isValidId(studentId) && isValidStudent(incoming());
       allow delete: if isValidId(studentId);
     }
 
     match /courses/{courseId} {
       allow get: if isValidId(courseId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 500;
       allow create, update: if isValidId(courseId) && isValidCourse(incoming());
       allow delete: if isValidId(courseId);
     }
 
     match /questions/{questionId} {
       allow get: if isValidId(questionId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 500;
       allow create, update: if isValidId(questionId) && isValidQuestion(incoming());
       allow delete: if isValidId(questionId);
     }
 
     match /customQuestions/{questionId} {
       allow get: if isValidId(questionId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 500;
       allow create, update: if isValidId(questionId) && isValidCustomQuestion(incoming());
       allow delete: if isValidId(questionId);
     }
 
     match /incomeEntries/{entryId} {
       allow get: if isValidId(entryId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 500;
       allow create, update: if isValidId(entryId) && isValidIncomeEntry(incoming());
       allow delete: if isValidId(entryId);
     }
 
     match /spendEntries/{entryId} {
       allow get: if isValidId(entryId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 500;
       allow create, update: if isValidId(entryId) && isValidSpendEntry(incoming());
       allow delete: if isValidId(entryId);
     }
